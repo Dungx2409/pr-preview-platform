@@ -78,11 +78,13 @@ service:
   port: 80
   targetPort: 8000
 
-# Private Ingress via Tailscale operator
+# Private Ingress via Tailscale operator (or public Ingress / disabled for cloudflared)
 ingress:
   enabled: true
   className: tailscale
   hostname: ""
+  hosts: []
+  tlsSecretName: ""
   annotations: {}
 
 # App resource requests and limits
@@ -196,6 +198,8 @@ networkPolicy:
   enabled: true
   tailscaleNamespace: tailscale
   allowExternalEgress: false
+  ingressControllers: []
+  extraEgressCIDRs: []
 
 # Opt-in v2 ConfigMap (mounted per service via useConfigMap: true)
 configMap:
@@ -223,6 +227,28 @@ syncWaves:
 hooks:
   migration:
     enabled: false
+    serviceRef: ""
+    image: ""
+    command: []
+    args: []
+    backoffLimit: 3
+    activeDeadlineSeconds: 300
+    deletePolicy: BeforeHookCreation
+    wave: "-1"
+    env: []
+    envFrom: []
+    resources: {}
   postSync:
     enabled: false
+    serviceRef: ""
+    image: ""
+    command: []
+    args: []
+    backoffLimit: 2
+    activeDeadlineSeconds: 300
+    deletePolicy: BeforeHookCreation
+    wave: ""
+    env: []
+    envFrom: []
+    resources: {}
 

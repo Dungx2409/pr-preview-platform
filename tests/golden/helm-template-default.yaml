@@ -5,7 +5,7 @@ kind: NetworkPolicy
 metadata:
   name: test-app-default-deny
   labels:
-    helm.sh/chart: app-0.1.0
+    helm.sh/chart: app-2.0.0
     app.kubernetes.io/name: app
     app.kubernetes.io/instance: test-app
     app.kubernetes.io/version: "1.0.0"
@@ -23,7 +23,7 @@ kind: NetworkPolicy
 metadata:
   name: test-app-allow-app
   labels:
-    helm.sh/chart: app-0.1.0
+    helm.sh/chart: app-2.0.0
     app.kubernetes.io/name: app
     app.kubernetes.io/instance: test-app
     app.kubernetes.io/version: "1.0.0"
@@ -76,7 +76,7 @@ kind: NetworkPolicy
 metadata:
   name: test-app-allow-postgres
   labels:
-    helm.sh/chart: app-0.1.0
+    helm.sh/chart: app-2.0.0
     app.kubernetes.io/name: app
     app.kubernetes.io/instance: test-app
     app.kubernetes.io/version: "1.0.0"
@@ -107,7 +107,7 @@ kind: ResourceQuota
 metadata:
   name: test-app-quota
   labels:
-    helm.sh/chart: app-0.1.0
+    helm.sh/chart: app-2.0.0
     app.kubernetes.io/name: app
     app.kubernetes.io/instance: test-app
     app.kubernetes.io/version: "1.0.0"
@@ -128,7 +128,7 @@ kind: LimitRange
 metadata:
   name: test-app-limits
   labels:
-    helm.sh/chart: app-0.1.0
+    helm.sh/chart: app-2.0.0
     app.kubernetes.io/name: app
     app.kubernetes.io/instance: test-app
     app.kubernetes.io/version: "1.0.0"
@@ -156,7 +156,7 @@ kind: ServiceAccount
 metadata:
   name: test-app
   labels:
-    helm.sh/chart: app-0.1.0
+    helm.sh/chart: app-2.0.0
     app.kubernetes.io/name: app
     app.kubernetes.io/instance: test-app
     app.kubernetes.io/version: "1.0.0"
@@ -169,7 +169,7 @@ kind: Secret
 metadata:
   name: test-app-postgres
   labels:
-    helm.sh/chart: app-0.1.0
+    helm.sh/chart: app-2.0.0
     app.kubernetes.io/name: app
     app.kubernetes.io/instance: test-app
     app.kubernetes.io/version: "1.0.0"
@@ -187,7 +187,7 @@ kind: Service
 metadata:
   name: test-app-postgres
   labels:
-    helm.sh/chart: app-0.1.0
+    helm.sh/chart: app-2.0.0
     app.kubernetes.io/name: app
     app.kubernetes.io/instance: test-app
     app.kubernetes.io/version: "1.0.0"
@@ -211,7 +211,7 @@ kind: Service
 metadata:
   name: test-app
   labels:
-    helm.sh/chart: app-0.1.0
+    helm.sh/chart: app-2.0.0
     app.kubernetes.io/name: app
     app.kubernetes.io/instance: test-app
     app.kubernetes.io/version: "1.0.0"
@@ -235,7 +235,7 @@ kind: Deployment
 metadata:
   name: test-app
   labels:
-    helm.sh/chart: app-0.1.0
+    helm.sh/chart: app-2.0.0
     app.kubernetes.io/name: app
     app.kubernetes.io/instance: test-app
     app.kubernetes.io/version: "1.0.0"
@@ -343,7 +343,7 @@ kind: Deployment
 metadata:
   name: test-app-postgres
   labels:
-    helm.sh/chart: app-0.1.0
+    helm.sh/chart: app-2.0.0
     app.kubernetes.io/name: app
     app.kubernetes.io/instance: test-app
     app.kubernetes.io/version: "1.0.0"
@@ -462,7 +462,7 @@ kind: Ingress
 metadata:
   name: test-app
   labels:
-    helm.sh/chart: app-0.1.0
+    helm.sh/chart: app-2.0.0
     app.kubernetes.io/name: app
     app.kubernetes.io/instance: test-app
     app.kubernetes.io/version: "1.0.0"

@@ -1,0 +1,137 @@
+{{- $postSync := (get (.Values.hooks | default dict) "postSync") | default dict -}}
+{{- if $postSync.enabled -}}
+{{- $services := include "app.services" . | fromYamlArray -}}
+{{- $svc := dict -}}
+{{- if $postSync.serviceRef -}}
+  {{- range $s := $services -}}
+    {{- if eq $s.name $postSync.serviceRef -}}
+      {{- $svc = $s -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if not $svc -}}
+    {{- fail (printf "hooks.postSync.serviceRef %q does not match any service in .Values.services" $postSync.serviceRef) -}}
+  {{- end -}}
+{{- else if and (not ($postSync.image | default "")) (gt (len $services) 0) -}}
+  {{- $svc = index $services 0 -}}
+{{- end -}}
+{{- $image := $postSync.image | default "" -}}
+{{- if not $image -}}
+  {{- $image = include "app.serviceImageRef" (list $ $svc) -}}
+{{- end -}}
+{{- $backoffLimit := 2 -}}
+{{- if and (hasKey $postSync "backoffLimit") (not (kindIs "invalid" $postSync.backoffLimit)) -}}
+  {{- $backoffLimit = $postSync.backoffLimit | int -}}
+{{- end -}}
+{{- $activeDeadlineSeconds := 300 -}}
+{{- if and (hasKey $postSync "activeDeadlineSeconds") (not (kindIs "invalid" $postSync.activeDeadlineSeconds)) -}}
+  {{- $activeDeadlineSeconds = $postSync.activeDeadlineSeconds | int -}}
+{{- end -}}
+{{- $podSecCtx := $.Values.podSecurityContext -}}
+{{- with $svc.podSecurityContext -}}
+  {{- $podSecCtx = mergeOverwrite (deepCopy $podSecCtx) . -}}
+{{- end -}}
+{{- $secCtx := $.Values.securityContext -}}
+{{- with $svc.securityContext -}}
+  {{- $secCtx = mergeOverwrite (deepCopy $secCtx) . -}}
+{{- end -}}
+{{- $useCM := false -}}
+{{- if hasKey $postSync "useConfigMap" -}}
+  {{- $useCM = $postSync.useConfigMap -}}
+{{- else if and $svc (hasKey $svc "useConfigMap") -}}
+  {{- $useCM = $svc.useConfigMap -}}
+{{- end -}}
+{{- $useSecret := false -}}
+{{- if hasKey $postSync "useExistingSecret" -}}
+  {{- $useSecret = $postSync.useExistingSecret -}}
+{{- else if and $svc (hasKey $svc "useExistingSecret") -}}
+  {{- $useSecret = $svc.useExistingSecret -}}
+{{- end -}}
+{{- $envFrom := list -}}
+{{- if and (get ($.Values.configMap | default dict) "enabled") $useCM -}}
+  {{- $envFrom = append $envFrom (dict "configMapRef" (dict "name" (include "app.configMapName" $))) -}}
+{{- end -}}
+{{- $existingSecret := (get ($.Values.secrets | default dict) "existingSecretName") | default "" -}}
+{{- if and $existingSecret $useSecret -}}
+  {{- $envFrom = append $envFrom (dict "secretRef" (dict "name" $existingSecret)) -}}
+{{- end -}}
+{{- with $postSync.envFrom -}}
+  {{- $envFrom = concat $envFrom . -}}
+{{- end -}}
+{{- $resources := $.Values.resources -}}
+{{- with $svc.resources -}}
+  {{- $resources = mergeOverwrite (deepCopy $resources) . -}}
+{{- end -}}
+{{- with $postSync.resources -}}
+  {{- $resources = mergeOverwrite (deepCopy $resources) . -}}
+{{- end -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-postsync" (include "app.fullname" .) | trunc 63 | trimSuffix "-" }}
+  labels:
+    {{- include "app.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hook
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    {{- with $postSync.wave }}
+    argocd.argoproj.io/sync-wave: {{ . | quote }}
+    {{- end }}
+    argocd.argoproj.io/hook-delete-policy: {{ $postSync.deletePolicy | default "BeforeHookCreation" }}
+spec:
+  backoffLimit: {{ $backoffLimit }}
+  activeDeadlineSeconds: {{ $activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "app.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: hook
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "app.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $podSecCtx | nindent 8 }}
+      containers:
+        - name: postsync
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- with $postSync.command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $postSync.args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml $secCtx | nindent 12 }}
+          env:
+            - name: ENV_NAME
+              value: {{ $.Values.env | default $.Release.Namespace | quote }}
+            - name: PR_NUMBER
+              value: {{ $.Values.pr.number | default "local" | quote }}
+            - name: GIT_SHA
+              value: {{ $.Values.gitSha | default "unknown" | quote }}
+            {{- with (include "app.postgresEnvVars" $) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with $postSync.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if gt (len $envFrom) 0 }}
+          envFrom:
+            {{- toYaml $envFrom | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml $resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}

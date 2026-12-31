@@ -11,6 +11,10 @@
     {{- $hostname = $fullName -}}
   {{- end -}}
 {{- end -}}
+{{- $hosts := list $hostname -}}
+{{- if and .Values.ingress.hosts (gt (len .Values.ingress.hosts) 0) -}}
+  {{- $hosts = .Values.ingress.hosts -}}
+{{- end -}}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -18,18 +22,31 @@ metadata:
   labels:
     {{- include "app.labels" . | nindent 4 }}
     app.kubernetes.io/component: ingress
-  {{- with .Values.ingress.annotations }}
+  {{- $waveAnn := include "app.syncWaveAnnotation" (list . "0") -}}
+  {{- $extraAnnotations := .Values.ingress.annotations | default dict -}}
+  {{- if or $waveAnn $extraAnnotations }}
   annotations:
+    {{- if and $waveAnn (not (hasKey $extraAnnotations "argocd.argoproj.io/sync-wave")) }}
+    {{- $waveAnn | nindent 4 }}
+    {{- end }}
+    {{- with $extraAnnotations }}
     {{- toYaml . | nindent 4 }}
+    {{- end }}
   {{- end }}
 spec:
   ingressClassName: {{ .Values.ingress.className | default "tailscale" }}
   rules:
-    - host: {{ $hostname }}
+    {{- range $host := $hosts }}
+    - host: {{ $host }}
       http:
         paths:
           {{- range $svc := (include "app.services" $root | fromYamlArray) }}
-          - path: {{ $svc.path }}
+          {{- $paths := list $svc.path -}}
+          {{- if and (hasKey $svc "paths") $svc.paths (gt (len $svc.paths) 0) -}}
+            {{- $paths = $svc.paths -}}
+          {{- end -}}
+          {{- range $path := $paths }}
+          - path: {{ $path }}
             pathType: Prefix
             backend:
               service:
@@ -37,7 +54,14 @@ spec:
                 port:
                   number: {{ $svcPort }}
           {{- end }}
+          {{- end }}
+    {{- end }}
   tls:
     - hosts:
-        - {{ $hostname }}
+        {{- range $host := $hosts }}
+        - {{ $host }}
+        {{- end }}
+      {{- with .Values.ingress.tlsSecretName }}
+      secretName: {{ . }}
+      {{- end }}
 {{- end }}
