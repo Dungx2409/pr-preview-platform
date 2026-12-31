@@ -26,4 +26,18 @@ metadata:
     pod-security.kubernetes.io/warn-version: {{ .Values.namespace.podSecurity.warnVersion | default "latest" | quote }}
     pod-security.kubernetes.io/audit: {{ .Values.namespace.podSecurity.audit | default "restricted" | quote }}
     pod-security.kubernetes.io/audit-version: {{ .Values.namespace.podSecurity.auditVersion | default "latest" | quote }}
+    {{- with .Values.namespace.extraLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- $waveAnn := include "app.syncWaveAnnotation" (list . "-2") -}}
+  {{- $extraAnnotations := .Values.namespace.extraAnnotations | default dict -}}
+  {{- if or $waveAnn $extraAnnotations }}
+  annotations:
+    {{- if and $waveAnn (not (hasKey $extraAnnotations "argocd.argoproj.io/sync-wave")) }}
+    {{- $waveAnn | nindent 4 }}
+    {{- end }}
+    {{- with $extraAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
 {{- end }}
