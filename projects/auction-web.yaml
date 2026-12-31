@@ -1,0 +1,35 @@
+---
+name: auction-web
+repo:
+  url: "https://github.com/Dungx2409/auction-Web.git"
+  owner: "Dungx2409"
+  name: "auction-Web"
+  defaultBranch: "main"
+  previewLabel: "preview"
+namespacePrefix: auction
+tailnet: "taildc1471.ts.net"
+chart:
+  repoURL: "ghcr.io/dungx2409/charts"
+  name: "app"
+  version: "2.0.0"
+valuesBasePath: "deploy/values"
+secretsBasePath: "deploy/secrets"
+environments:
+  preview:
+    enabled: true
+    cluster: "https://kubernetes.default.svc"
+  dev:
+    enabled: true
+    cluster: "https://kubernetes.default.svc"
+    autoSync: true
+    chartVersion: "2.0.0"
+  staging:
+    enabled: true
+    cluster: "https://kubernetes.default.svc"
+    autoSync: true
+    chartVersion: "2.0.0"
+  prod:
+    enabled: true
+    cluster: "https://kubernetes.default.svc"
+    autoSync: false
+    chartVersion: "2.0.0"
