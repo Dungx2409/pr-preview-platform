@@ -20,6 +20,7 @@
     group: root
     mode: "0600"
   no_log: true
+  notify: Restart k3s-agent
   when:
     - (ghcr_pull_username | default('', true) | trim | length) > 0
     - (ghcr_pull_token | default('', true) | trim | length) > 0

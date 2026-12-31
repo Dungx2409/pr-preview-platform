@@ -48,7 +48,7 @@ spec:
               protocol: TCP
           livenessProbe:
             httpGet:
-              path: /ready
+              path: /metrics
               port: metrics
             initialDelaySeconds: 10
             periodSeconds: 10

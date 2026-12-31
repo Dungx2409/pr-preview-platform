@@ -114,6 +114,17 @@ def test_cloudflared_manifests_hardened_and_valid() -> None:
     assert container["resources"]["limits"]["cpu"]
     assert container["resources"]["limits"]["memory"]
 
+    readiness_http = container["readinessProbe"]["httpGet"]
+    assert readiness_http["path"] == "/ready"
+    assert readiness_http["port"] == "metrics"
+    liveness = container["livenessProbe"]
+    if "httpGet" in liveness:
+        assert liveness["httpGet"]["path"] != "/ready"
+        assert liveness["httpGet"]["path"] == "/metrics"
+        assert liveness["httpGet"]["port"] == "metrics"
+    else:
+        assert liveness["tcpSocket"]["port"] == "metrics"
+
     versions_text = VERSIONS_DOC.read_text(encoding="utf-8")
     assert tag in versions_text, f"cloudflared tag {tag!r} missing from docs/versions.md"
 
@@ -164,22 +175,28 @@ def test_cloudflared_manifests_hardened_and_valid() -> None:
 
 
 @pytest.mark.parametrize(
-    ("task_file", "install_marker", "expected_src"),
+    ("task_file", "install_marker", "expected_src", "handler_file", "expected_service"),
     [
         (
             ANSIBLE_K3S_TASKS,
             "Install k3s server",
             "registries.yaml.j2",
+            REPO_ROOT / "ansible" / "roles" / "k3s" / "handlers" / "main.yml",
+            "k3s",
         ),
         (
             K3S_ANSIBLE_MASTER_TASKS,
             "Install K3s server",
             "{{ playbook_dir }}/roles/common/templates/registries.yaml.j2",
+            REPO_ROOT / "k3s-ansible" / "roles" / "k3s_master" / "handlers" / "main.yml",
+            "k3s",
         ),
         (
             K3S_ANSIBLE_WORKER_TASKS,
             "Install and join K3s agent",
             "{{ playbook_dir }}/roles/common/templates/registries.yaml.j2",
+            REPO_ROOT / "k3s-ansible" / "roles" / "k3s_worker" / "handlers" / "main.yml",
+            "k3s-agent",
         ),
     ],
 )
@@ -187,6 +204,8 @@ def test_registries_yaml_ansible_tasks_secure(
     task_file: Path,
     install_marker: str,
     expected_src: str,
+    handler_file: Path,
+    expected_service: str,
 ) -> None:
     assert task_file.exists(), f"Missing Ansible task file: {task_file}"
     tasks = yaml.safe_load(task_file.read_text(encoding="utf-8"))
@@ -240,6 +259,26 @@ def test_registries_yaml_ansible_tasks_secure(
         assert "ghcr_pull_token" in when_text
         assert min(dir_task_indices) < idx, "Directory /etc/rancher/k3s must be created first"
         assert idx < install_idx, "registries.yaml must be rendered before k3s install/start"
+
+        assert handler_file.exists(), f"Missing handler file: {handler_file}"
+        handlers = yaml.safe_load(handler_file.read_text(encoding="utf-8"))
+        handlers_by_name = {h["name"]: h for h in handlers if isinstance(h, dict) and "name" in h}
+        notify = task.get("notify")
+        notify_names = [notify] if isinstance(notify, str) else list(notify or [])
+        assert notify_names, f"registries.yaml task in {task_file} must notify restart handler"
+        matched_services = []
+        for handler_name in notify_names:
+            assert handler_name in handlers_by_name, (
+                f"Handler {handler_name!r} not found in {handler_file}"
+            )
+            handler_params = handlers_by_name[handler_name].get("ansible.builtin.systemd")
+            assert handler_params is not None, (
+                f"Handler {handler_name!r} must use ansible.builtin.systemd"
+            )
+            assert handler_params.get("state") == "restarted"
+            assert handler_params.get("enabled") is True
+            matched_services.append(handler_params.get("name"))
+        assert expected_service in matched_services
 
     assert ANSIBLE_GROUP_VARS.exists()
     group_vars = yaml.safe_load(ANSIBLE_GROUP_VARS.read_text(encoding="utf-8"))
