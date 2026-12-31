@@ -1,0 +1,57 @@
+{{- $defaultCluster := include "project-bundle.defaultCluster" . -}}
+{{- $valuesBase := trimSuffix "/" .Values.valuesBasePath -}}
+{{- $secretsBase := trimSuffix "/" (.Values.secretsBasePath | default "") -}}
+{{- $envs := .Values.environments | default dict -}}
+{{- range $envName := list "dev" "staging" "prod" -}}
+{{- $envCfg := index $envs $envName | default dict -}}
+{{- if $envCfg.enabled -}}
+{{- $isProd := eq $envName "prod" -}}
+{{- $project := include "project-bundle.nonprodProject" $ -}}
+{{- if $isProd -}}
+{{- $project = include "project-bundle.prodProject" $ -}}
+{{- end -}}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ printf "%s-%s" $.Values.name $envName | quote }}
+  namespace: argocd
+  labels:
+    {{- include "project-bundle.labels" $ | nindent 4 }}
+    app.kubernetes.io/instance: {{ printf "%s-%s" $.Values.name $envName | quote }}
+    platform.pr-preview/env: {{ $envName | quote }}
+  annotations:
+    {{- include "project-bundle.annotations" $ | nindent 4 }}
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: {{ $project | quote }}
+  sources:
+    - repoURL: {{ $.Values.chart.repoURL | quote }}
+      chart: {{ $.Values.chart.name | quote }}
+      targetRevision: {{ $envCfg.chartVersion | default $.Values.chart.version | quote }}
+      helm:
+        valueFiles:
+          - {{ printf "$values/%s/base.yaml" $valuesBase | quote }}
+          - {{ printf "$values/%s/%s.yaml" $valuesBase $envName | quote }}
+    - repoURL: {{ $.Values.repo.url | quote }}
+      targetRevision: {{ $.Values.repo.defaultBranch | quote }}
+      ref: values
+    {{- if $secretsBase }}
+    - repoURL: {{ $.Values.repo.url | quote }}
+      targetRevision: {{ $.Values.repo.defaultBranch | quote }}
+      path: {{ printf "%s/%s" $secretsBase $envName | quote }}
+    {{- end }}
+  destination:
+    server: {{ $envCfg.cluster | default $defaultCluster | quote }}
+    namespace: {{ printf "%s-%s" $.Values.namespacePrefix $envName | quote }}
+  syncPolicy:
+    {{- if and (not $isProd) $envCfg.autoSync }}
+    automated:
+      prune: true
+      selfHeal: true
+    {{- end }}
+    syncOptions:
+      - CreateNamespace=true
+{{ end }}
+{{ end }}

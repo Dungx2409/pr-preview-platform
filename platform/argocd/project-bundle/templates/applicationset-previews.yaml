@@ -1,0 +1,85 @@
+{{- $envs := .Values.environments | default dict -}}
+{{- $preview := $envs.preview | default dict -}}
+{{- if ne $preview.enabled false -}}
+{{- $defaultCluster := include "project-bundle.defaultCluster" . -}}
+{{- $valuesBase := trimSuffix "/" .Values.valuesBasePath -}}
+{{- $prefix := .Values.namespacePrefix -}}
+{{- $repoSlug := include "project-bundle.repoSlug" . -}}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: {{ printf "%s-previews" .Values.name | quote }}
+  namespace: argocd
+  labels:
+    {{- include "project-bundle.labels" . | nindent 4 }}
+    app.kubernetes.io/component: applicationset
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - pullRequest:
+        github:
+          owner: {{ .Values.repo.owner | quote }}
+          repo: {{ .Values.repo.name | quote }}
+          labels:
+            - {{ .Values.repo.previewLabel | default "preview" | quote }}
+          tokenRef:
+            secretName: github-token
+            key: token
+        requeueAfterSeconds: 30
+  template:
+    metadata:
+      name: '{{ .Values.name }}-pr-{{ "{{ .number }}" }}'
+      labels:
+        {{- include "project-bundle.labels" . | nindent 8 }}
+        app.kubernetes.io/instance: '{{ .Values.name }}-pr-{{ "{{ .number }}" }}'
+        preview: "true"
+        pr: '{{ "{{ .number }}" }}'
+      annotations:
+        {{- include "project-bundle.annotations" . | nindent 8 }}
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: {{ include "project-bundle.nonprodProject" . | quote }}
+      sources:
+        - repoURL: {{ .Values.chart.repoURL | quote }}
+          chart: {{ .Values.chart.name | quote }}
+          targetRevision: {{ .Values.chart.version | quote }}
+          helm:
+            valueFiles:
+              - {{ printf "$values/%s/base.yaml" $valuesBase | quote }}
+              - {{ printf "$values/%s/preview.yaml" $valuesBase | quote }}
+            valuesObject:
+              env: '{{ $prefix }}-pr-{{ "{{ .number }}" }}'
+              pr:
+                number: '{{ "{{ .number }}" }}'
+              gitSha: '{{ "{{ .head_sha }}" }}'
+              image:
+                tag: '{{ $prefix }}-{{ "{{ .number }}" }}-{{ "{{ .head_short_sha }}" }}'
+              ingress:
+                className: tailscale
+                hostname: '{{ $prefix }}-pr-{{ "{{ .number }}" }}'
+              namespace:
+                create: true
+                name: '{{ $prefix }}-pr-{{ "{{ .number }}" }}'
+                extraLabels:
+                  platform.pr-preview/project: {{ .Values.name | quote }}
+                extraAnnotations:
+                  platform.pr-preview/repo: {{ $repoSlug | quote }}
+              configMap:
+                data:
+                  FRONTEND_URL: 'https://{{ $prefix }}-pr-{{ "{{ .number }}" }}.{{ .Values.tailnet }}'
+        - repoURL: {{ .Values.repo.url | quote }}
+          targetRevision: '{{ "{{ .head_sha }}" }}'
+          ref: values
+      destination:
+        server: {{ $preview.cluster | default $defaultCluster | quote }}
+        namespace: '{{ $prefix }}-pr-{{ "{{ .number }}" }}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+{{- end }}
