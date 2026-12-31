@@ -32,6 +32,58 @@ PR_NS_PATTERN = (
     if _PREFIX not in ("pr", "preview")
     else re.compile(r"^(?:preview|pr)-(\d+)$")
 )
+EXCLUDED_NAMESPACES = frozenset(
+    {"shared", "default", "argocd", "tailscale", "monitoring", "cloudflared"}
+)
+EXCLUDED_NS_SUFFIXES = ("-dev", "-staging", "-prod")
+PREVIEW_LABEL_NS_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*-(\d+)$")
+TAILSCALE_PROXY_PATTERN = re.compile(r"^ts-(?:preview-)?([a-z0-9-]+?-\d+)-")
+
+
+def _is_excluded_namespace(name: str) -> bool:
+    """Return True for platform or long-lived namespaces that must never be reaped."""
+    return (
+        not name
+        or name in EXCLUDED_NAMESPACES
+        or name.startswith("kube-")
+        or name.endswith(EXCLUDED_NS_SUFFIXES)
+    )
+
+
+def extract_preview_target(
+    ns: dict[str, Any],
+    argo_apps_by_ns: dict[str, dict[str, Any]],
+    default_repo: str,
+) -> tuple[int, str, str | None] | None:
+    """Extract (pr_number, github_repo, argo_app_name) for a preview namespace.
+
+    Returns None for platform, long-lived, or unlabeled non-legacy namespaces.
+    """
+    metadata = ns.get("metadata") or {}
+    ns_name = metadata.get("name", "")
+    if _is_excluded_namespace(ns_name):
+        return None
+
+    labels = metadata.get("labels") or {}
+    match = PREVIEW_LABEL_NS_PATTERN.match(ns_name) if labels.get("preview") == "true" else None
+    if match is None:
+        match = PR_NS_PATTERN.match(ns_name)
+    if match is None:
+        return None
+
+    pr_number = int(match.group(1))
+    argo_app = argo_apps_by_ns.get(ns_name)
+    app_meta = (argo_app.get("metadata") or {}) if argo_app else {}
+    app_annotations = app_meta.get("annotations") or {}
+    ns_annotations = metadata.get("annotations") or {}
+
+    github_repo = (
+        (app_annotations.get("platform.pr-preview/repo") or "").strip()
+        or (ns_annotations.get("platform.pr-preview/repo") or "").strip()
+        or default_repo
+    )
+    argo_app_name = app_meta.get("name") or None
+    return pr_number, github_repo, argo_app_name
 
 
 class K8sClient:
@@ -168,21 +220,29 @@ def reap_cycle(
     Returns summary dictionary with counts and actions taken.
     """
     logger.info(
-        "Starting reaper cycle (dry_run=%s, ttl_hours=%s, repo=%s)",
+        "Starting reaper cycle (dry_run=%s, ttl_hours=%s, default_repo=%s)",
         dry_run,
         ttl_hours,
         github_repo,
     )
 
-    open_prs = get_open_preview_prs(github_repo, github_token)
-    logger.info("Found %d open PRs with label 'preview': %s", len(open_prs), sorted(open_prs))
-
     namespaces = k8s.list_namespaces()
-    argo_apps = {
-        app["metadata"]["name"]: app for app in k8s.list_argo_applications(namespace="argocd")
-    }
+    argo_apps_raw = k8s.list_argo_applications(namespace="argocd")
+    argo_apps_by_name: dict[str, dict[str, Any]] = {}
+    argo_apps_by_ns: dict[str, dict[str, Any]] = {}
+    for app in argo_apps_raw:
+        app_meta = app.get("metadata") or {}
+        app_name = app_meta.get("name")
+        if app_name:
+            argo_apps_by_name[app_name] = app
+        dest_ns = ((app.get("spec") or {}).get("destination") or {}).get("namespace") or ""
+        if dest_ns:
+            app_labels = app_meta.get("labels") or {}
+            if dest_ns not in argo_apps_by_ns or app_labels.get("preview") == "true":
+                argo_apps_by_ns[dest_ns] = app
     proxy_pods = k8s.list_tailscale_proxy_pods()
 
+    open_prs_by_repo: dict[str, set[int]] = {}
     now = datetime.now(timezone.utc)
     reaped_count = 0
     scanned_count = 0
@@ -190,14 +250,27 @@ def reap_cycle(
     candidates: list[dict[str, Any]] = []
 
     for ns in namespaces:
-        name = ns.get("metadata", {}).get("name", "")
-        match = PR_NS_PATTERN.match(name)
-        if not match:
+        target = extract_preview_target(ns, argo_apps_by_ns, github_repo)
+        if target is None:
             continue
 
+        pr_number, target_repo, argo_app_name = target
+        metadata = ns.get("metadata") or {}
+        name = metadata.get("name", "")
+        if target_repo not in open_prs_by_repo:
+            open_prs = get_open_preview_prs(target_repo, github_token)
+            open_prs_by_repo[target_repo] = open_prs
+            logger.info(
+                "Found %d open PRs with label 'preview' in %s: %s",
+                len(open_prs),
+                target_repo,
+                sorted(open_prs),
+            )
+        else:
+            open_prs = open_prs_by_repo[target_repo]
+
         scanned_count += 1
-        pr_number = int(match.group(1))
-        created_str = ns.get("metadata", {}).get("creationTimestamp", "")
+        created_str = metadata.get("creationTimestamp", "")
         created_at = parse_rfc3339(created_str) if created_str else now
         age_hours = (now - created_at).total_seconds() / 3600.0
 
@@ -206,7 +279,7 @@ def reap_cycle(
 
         if is_orphan or is_expired:
             reason = (
-                f"PR #{pr_number} is closed or unlabeled"
+                f"PR #{pr_number} ({target_repo}) is closed or unlabeled"
                 if is_orphan
                 else f"Age ({age_hours:.1f}h) exceeds TTL ({ttl_hours:.1f}h)"
             )
@@ -214,6 +287,8 @@ def reap_cycle(
                 {
                     "namespace": name,
                     "pr_number": pr_number,
+                    "repo": target_repo,
+                    "argo_app_name": argo_app_name,
                     "reason": reason,
                     "age_hours": age_hours,
                 }
@@ -229,27 +304,34 @@ def reap_cycle(
         ns_name = cand["namespace"]
         reason = cand["reason"]
         age_h = cand["age_hours"]
-        app_name = f"preview-{ns_name}"
+        target_app = cand["argo_app_name"]
+        if not target_app:
+            legacy_app_name = f"preview-{ns_name}"
+            if legacy_app_name in argo_apps_by_name:
+                target_app = legacy_app_name
+            elif ns_name in argo_apps_by_name:
+                target_app = ns_name
 
         if dry_run:
             logger.info(
-                "[DRY-RUN] Candidate: ns='%s', age=%.1fh. Reason: %s. Action: would reap.",
+                "[DRY-RUN] Candidate: ns='%s', app='%s', age=%.1fh. Reason: %s. "
+                "Action: would reap.",
                 ns_name,
+                target_app or "<none>",
                 age_h,
                 reason,
             )
             reaped_count += 1
         else:
             logger.warning(
-                "[REAP] Deleting orphan preview environment: namespace='%s', age=%.1fh. Reason: %s",
+                "[REAP] Deleting orphan preview environment: namespace='%s', app='%s', "
+                "age=%.1fh. Reason: %s",
                 ns_name,
+                target_app or "<none>",
                 age_h,
                 reason,
             )
             # 1. Delete Argo CD Application if it exists (triggers GitOps finalizer cascade)
-            target_app = (
-                app_name if app_name in argo_apps else (ns_name if ns_name in argo_apps else None)
-            )
             if target_app:
                 try:
                     k8s.delete_argo_application(target_app, namespace="argocd")
@@ -266,19 +348,15 @@ def reap_cycle(
                 logger.error("Failed to delete namespace '%s': %s", ns_name, e)
 
     # Check for stale Tailscale proxy pods whose namespace is already gone
-    active_ns_names = {ns.get("metadata", {}).get("name") for ns in namespaces}
+    active_ns_names = {(ns.get("metadata") or {}).get("name") for ns in namespaces}
     stale_proxies = []
     for pod in proxy_pods:
-        p_name = pod.get("metadata", {}).get("name", "")
+        p_name = (pod.get("metadata") or {}).get("name", "")
         # Tailscale operator names proxy pods: ts-<ingress-name>-<random>-0
-        # For previews: ts-preview-pr-<N>-app-... (or ts-preview-preview-<N>-...)
-        m = re.search(r"ts-preview-(?:pr|preview)-(\d+)-", p_name)
-        if m:
-            pr_num = m.group(1)
-            # Namespaces use either "preview-<N>" or "pr-<N>" depending on the
-            # configured prefix, so check both spellings before flagging stale.
-            if f"preview-{pr_num}" not in active_ns_names and f"pr-{pr_num}" not in active_ns_names:
-                stale_proxies.append(p_name)
+        # For previews: ts-preview-pr-<N>-app-... or ts-<prefix>-pr-<N>-app-...
+        m = TAILSCALE_PROXY_PATTERN.match(p_name)
+        if m and m.group(1) not in active_ns_names:
+            stale_proxies.append(p_name)
 
     if stale_proxies:
         logger.warning(
