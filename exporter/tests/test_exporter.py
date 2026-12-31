@@ -310,3 +310,60 @@ def test_collector_same_pr_number_across_projects() -> None:
     assert metrics.age_seconds["blog:12"] == pytest.approx(300.0, 0.1)
     assert 'preview_age_seconds{project="auction-web",pr="12"} 600.0' in rendered
     assert 'preview_age_seconds{project="blog",pr="12"} 300.0' in rendered
+
+
+def test_collector_custom_preview_label() -> None:
+    now = datetime(2026, 10, 26, 10, 10, 0, tzinfo=timezone.utc)
+    client = MockK8sClient(
+        {
+            "/api/v1/namespaces": {
+                "items": [
+                    {
+                        "metadata": {
+                            "name": "auction-pr-21",
+                            "creationTimestamp": "2026-10-26T10:00:00Z",
+                            "labels": {
+                                "deploy-preview": "true",
+                                "platform.pr-preview/project": "auction-web",
+                            },
+                            "annotations": {
+                                "platform.pr-preview/label": "deploy-preview",
+                            },
+                        }
+                    },
+                    {
+                        "metadata": {
+                            "name": "other-pr-22",
+                            "creationTimestamp": "2026-10-26T10:00:00Z",
+                            "labels": {
+                                "deploy-preview": "true",
+                            },
+                        }
+                    },
+                    {
+                        "metadata": {
+                            "name": "auction-staging",
+                            "creationTimestamp": "2026-10-26T09:00:00Z",
+                            "labels": {
+                                "deploy-preview": "true",
+                            },
+                            "annotations": {
+                                "platform.pr-preview/label": "deploy-preview",
+                            },
+                        }
+                    },
+                ]
+            }
+        }
+    )
+
+    collector = PreviewCollector(client)
+    metrics = collector.collect(now=now)
+    rendered = format_prometheus(metrics)
+
+    assert metrics.active_total == 1
+    assert metrics.project_active_total == {"auction-web": 1}
+    assert metrics.age_seconds["auction-web:21"] == pytest.approx(600.0, 0.1)
+    assert 'preview_age_seconds{project="auction-web",pr="21"} 600.0' in rendered
+    assert 'pr="22"' not in rendered
+    assert "auction-staging" not in rendered

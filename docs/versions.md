@@ -52,7 +52,7 @@
 | **FastAPI** | `0.161.1` | https://pypi.org/project/fastapi/ | Demo app web framework (Starlette 1.7.0, 0 CVEs) |
 | **PostgreSQL** | `postgres:16-alpine` | https://hub.docker.com/_/postgres | Ephemeral database per preview namespace |
 | **Trivy Scanner** | `v0.76.1` | https://github.com/aquasecurity/trivy/releases/tag/v0.76.1 | Image vulnerability scanner |
-| **cloudflared** | `cloudflare/cloudflared:2025.4.0` | https://github.com/cloudflare/cloudflared/releases/tag/2025.4.0 | Cloudflare Tunnel connector for public staging/prod ingress |
+| **cloudflared** | `cloudflare/cloudflared:2025.4.0@sha256:522827fe6220249d72ade9a85cf5bdcc52c18ef1d13c7a3bb7480f56a0fd36e6` | https://github.com/cloudflare/cloudflared/releases/tag/v2025.4.0 | Cloudflare Tunnel connector for public staging/prod ingress (multi-arch digest pinned) |
 
 ---
 

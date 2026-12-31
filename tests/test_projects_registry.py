@@ -287,6 +287,7 @@ def test_project_bundle_renders_isolated_appprojects_and_multisource(tmp_path: P
     assert tmpl_meta["labels"]["preview"] == "true"
     assert tmpl_meta["annotations"]["platform.pr-preview/project"] == "auction-web"
     assert tmpl_meta["annotations"]["platform.pr-preview/repo"] == "Dungx2409/auction-Web"
+    assert tmpl_meta["annotations"]["platform.pr-preview/label"] == "preview"
 
     tmpl_spec = appset["spec"]["template"]["spec"]
     assert tmpl_spec["project"] == "auction-web-nonprod"
@@ -300,9 +301,14 @@ def test_project_bundle_renders_isolated_appprojects_and_multisource(tmp_path: P
         "$values/deploy/values/preview.yaml",
     ]
     values_obj = preview_sources[0]["helm"]["valuesObject"]
-    assert values_obj["namespace"]["extraLabels"] == {"platform.pr-preview/project": "auction-web"}
+    assert values_obj["repo"]["label"] == "preview"
+    assert values_obj["namespace"]["extraLabels"] == {
+        "preview": "true",
+        "platform.pr-preview/project": "auction-web",
+    }
     assert values_obj["namespace"]["extraAnnotations"] == {
-        "platform.pr-preview/repo": "Dungx2409/auction-Web"
+        "platform.pr-preview/repo": "Dungx2409/auction-Web",
+        "platform.pr-preview/label": "preview",
     }
     assert values_obj["pr"]["number"] == "{{ .number }}"
     assert values_obj["gitSha"] == "{{ .head_sha }}"
@@ -359,6 +365,90 @@ def test_project_bundle_omits_secrets_source_when_unset(tmp_path: Path) -> None:
     for env_name in ("dev", "staging", "prod"):
         app = objs[("Application", f"auction-web-{env_name}")]
         assert len(app["spec"]["sources"]) == 2
+
+
+def test_project_bundle_propagates_custom_preview_label_and_trims_secrets(
+    tmp_path: Path,
+) -> None:
+    cfg = _valid_project(secrets_base_path="   ")
+    cfg["repo"]["previewLabel"] = "deploy-preview"
+    values_file = tmp_path / "custom-label.yaml"
+    values_file.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+    _, docs = _render_bundle(values_file)
+    objs = _by_kind_and_name(docs)
+    appset = objs[("ApplicationSet", "auction-web-previews")]
+    assert appset["spec"]["generators"][0]["pullRequest"]["github"]["labels"] == ["deploy-preview"]
+    assert (
+        appset["spec"]["template"]["metadata"]["annotations"]["platform.pr-preview/label"]
+        == "deploy-preview"
+    )
+    values_obj = appset["spec"]["template"]["spec"]["sources"][0]["helm"]["valuesObject"]
+    assert values_obj["repo"]["label"] == "deploy-preview"
+    assert values_obj["namespace"]["extraLabels"]["preview"] == "true"
+    assert values_obj["namespace"]["extraAnnotations"]["platform.pr-preview/label"] == (
+        "deploy-preview"
+    )
+    for env_name in ("dev", "staging", "prod"):
+        app = objs[("Application", f"auction-web-{env_name}")]
+        assert len(app["spec"]["sources"]) == 2
+
+
+def test_validate_rejects_trailing_newlines_and_whitespace_paths() -> None:
+    validator = _load_validator()
+
+    cfg_ver = _valid_project()
+    cfg_ver["chart"]["version"] = "2.0.0\n"
+    assert any(
+        "chart.version" in err
+        for err in validator.validate_project_dict(cfg_ver, "projects/bad.yaml")
+    )
+
+    cfg_label = _valid_project()
+    cfg_label["repo"]["previewLabel"] = "preview\n"
+    assert any(
+        "repo.previewLabel" in err
+        for err in validator.validate_project_dict(cfg_label, "projects/bad.yaml")
+    )
+
+    cfg_name = _valid_project()
+    cfg_name["name"] = "auction-web\n"
+    assert any(
+        "name" in err for err in validator.validate_project_dict(cfg_name, "projects/bad.yaml")
+    )
+
+    cfg_secrets = _valid_project(secrets_base_path="   ")
+    assert any(
+        "secretsBasePath" in err
+        for err in validator.validate_project_dict(cfg_secrets, "projects/bad.yaml")
+    )
+
+    cfg_env_ver = _valid_project()
+    cfg_env_ver["environments"]["staging"]["chartVersion"] = "2.0.0\n"
+    assert any(
+        "chartVersion" in err
+        for err in validator.validate_project_dict(cfg_env_ver, "projects/bad.yaml")
+    )
+
+    cfg_prefix = _valid_project(namespace_prefix="auction\n")
+    assert any(
+        "namespacePrefix" in err
+        for err in validator.validate_project_dict(cfg_prefix, "projects/bad.yaml")
+    )
+
+    cfg_tailnet = _valid_project()
+    cfg_tailnet["tailnet"] = "tailnet-example.ts.net\n"
+    assert any(
+        "tailnet" in err
+        for err in validator.validate_project_dict(cfg_tailnet, "projects/bad.yaml")
+    )
+
+    cfg_values = _valid_project()
+    cfg_values["valuesBasePath"] = " deploy/values"
+    assert any(
+        "valuesBasePath" in err
+        for err in validator.validate_project_dict(cfg_values, "projects/bad.yaml")
+    )
 
 
 def test_project_bundle_renders_only_explicitly_enabled_environments(tmp_path: Path) -> None:

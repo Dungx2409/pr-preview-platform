@@ -158,10 +158,23 @@ jobs:
           CHART_DIR="${RUNNER_TEMP}/pulled-chart"
           rm -rf "$CHART_DIR"
           mkdir -p "$CHART_DIR"
-          helm pull "${REGISTRY_NORM}/${CHART_NAME}" \
+          if ! helm pull "${REGISTRY_NORM}/${CHART_NAME}" \
             --version "$CHART_VERSION" \
             --untar \
-            --untardir "$CHART_DIR"
+            --untardir "$CHART_DIR"; then
+            if [ "$REGISTRY_HOST" = "ghcr.io" ]; then
+              echo "WARNING: Authenticated ghcr.io pull failed; retrying anonymously." >&2
+              helm registry logout ghcr.io >/dev/null 2>&1 || true
+              rm -rf "$CHART_DIR"
+              mkdir -p "$CHART_DIR"
+              helm pull "${REGISTRY_NORM}/${CHART_NAME}" \
+                --version "$CHART_VERSION" \
+                --untar \
+                --untardir "$CHART_DIR"
+            else
+              exit 1
+            fi
+          fi
 
           OVERLAY_COUNT=$(printf '%s' "$OVERLAYS" | jq -r 'if type == "array" then length else -1 end')
           if [ "$OVERLAY_COUNT" -le 0 ]; then

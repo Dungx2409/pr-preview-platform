@@ -327,6 +327,10 @@ def test_reusable_manifest_check_contract_and_pinned_tools() -> None:
     assert "yamllint" in text
     assert "helm registry login ghcr.io" in text
     assert "helm pull" in text
+    assert "helm registry logout ghcr.io" in text
+    pull_step = next(s for _, _, s in _iter_steps(wf) if "helm pull" in str(s.get("run", "")))
+    pull_run = pull_step["run"]
+    assert pull_run.index("helm pull") < pull_run.index("helm registry logout ghcr.io")
     assert "kubeconform -summary -strict" in text
     assert "base.yaml" in text
 
@@ -337,6 +341,8 @@ def test_reusable_manifest_check_contract_and_pinned_tools() -> None:
         "Dockerfile",
         "deploy/values",
         "kubeseal",
+        "argocd.argoproj.io/sync-wave",
+        '"-2"',
         ".github/workflows",
         "projects/",
         "GITOPS_PR_TOKEN",

@@ -1,6 +1,6 @@
 {{- $defaultCluster := include "project-bundle.defaultCluster" . -}}
 {{- $valuesBase := trimSuffix "/" .Values.valuesBasePath -}}
-{{- $secretsBase := trimSuffix "/" (.Values.secretsBasePath | default "") -}}
+{{- $secretsBase := .Values.secretsBasePath | default "" | trim | trimSuffix "/" -}}
 {{- $envs := .Values.environments | default dict -}}
 {{- range $envName := list "dev" "staging" "prod" -}}
 {{- $envCfg := index $envs $envName | default dict -}}

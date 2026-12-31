@@ -39,11 +39,16 @@ def _is_non_empty_str(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _has_edge_whitespace(value: str) -> bool:
+    return value != value.strip()
+
+
 def _is_safe_relative_path(value: str) -> bool:
-    stripped = value.strip()
-    if not stripped or stripped.startswith("/"):
+    if not value or _has_edge_whitespace(value) or "\n" in value or "\r" in value:
         return False
-    return ".." not in Path(stripped).parts
+    if value.startswith("/"):
+        return False
+    return ".." not in Path(value).parts
 
 
 def _validate_repo(repo: Any, path: str) -> list[str]:
@@ -52,14 +57,20 @@ def _validate_repo(repo: Any, path: str) -> list[str]:
         return [f"{path}: 'repo' must be a mapping."]
 
     for field in ("url", "owner", "name", "defaultBranch", "previewLabel"):
-        if not _is_non_empty_str(repo.get(field)):
+        val = repo.get(field)
+        if not _is_non_empty_str(val):
             errors.append(f"{path}: 'repo.{field}' must be a non-empty string.")
+        elif _has_edge_whitespace(val) or "\n" in val or "\r" in val:
+            errors.append(
+                f"{path}: 'repo.{field}' must not contain leading/trailing whitespace or "
+                f"newlines, got {val!r}."
+            )
 
     url = repo.get("url")
     owner = repo.get("owner")
     repo_name = repo.get("name")
     if isinstance(url, str) and url.strip():
-        match = GITHUB_URL_RE.match(url.strip())
+        match = GITHUB_URL_RE.fullmatch(url)
         if not match:
             errors.append(
                 f"{path}: 'repo.url' must match https://github.com/<owner>/<repo>.git, got {url!r}."
@@ -79,7 +90,7 @@ def _validate_repo(repo: Any, path: str) -> list[str]:
 
     for field in ("owner", "name"):
         val = repo.get(field)
-        if _is_non_empty_str(val) and any(ch in val for ch in ("/", " ", "\t")):
+        if _is_non_empty_str(val) and any(ch == "/" or ch.isspace() for ch in val):
             errors.append(f"{path}: 'repo.{field}' must not contain '/' or whitespace.")
 
     return errors
@@ -96,7 +107,7 @@ def _validate_chart(chart: Any, path: str) -> list[str]:
             errors.append(f"{path}: 'chart.{field}' must be a non-empty string without whitespace.")
 
     version = chart.get("version")
-    if not isinstance(version, str) or not SEMVER_RE.match(version):
+    if not isinstance(version, str) or not SEMVER_RE.fullmatch(version):
         errors.append(
             f"{path}: 'chart.version' must be exact SemVer (X.Y.Z, never 'latest'), "
             f"got {version!r}."
@@ -124,7 +135,9 @@ def _validate_environments(environments: Any, path: str) -> list[str]:
                 errors.append(f"{path}: 'environments.preview.enabled' must be a boolean.")
             cluster = env_cfg.get("cluster")
             if cluster is not None and (
-                not isinstance(cluster, str) or not cluster.startswith("https://")
+                not isinstance(cluster, str)
+                or any(ch.isspace() for ch in cluster)
+                or not cluster.startswith("https://")
             ):
                 errors.append(
                     f"{path}: 'environments.preview.cluster' must be an https:// URL, "
@@ -138,7 +151,11 @@ def _validate_environments(environments: Any, path: str) -> list[str]:
                 errors.append(f"{path}: 'environments.{env_name}.enabled' must be a boolean.")
 
             cluster = env_cfg.get("cluster")
-            if not isinstance(cluster, str) or not cluster.startswith("https://"):
+            if (
+                not isinstance(cluster, str)
+                or any(ch.isspace() for ch in cluster)
+                or not cluster.startswith("https://")
+            ):
                 errors.append(
                     f"{path}: 'environments.{env_name}.cluster' must be an https:// URL, "
                     f"got {cluster!r}."
@@ -154,7 +171,7 @@ def _validate_environments(environments: Any, path: str) -> list[str]:
                 )
 
             chart_version = env_cfg.get("chartVersion")
-            if not isinstance(chart_version, str) or not SEMVER_RE.match(chart_version):
+            if not isinstance(chart_version, str) or not SEMVER_RE.fullmatch(chart_version):
                 errors.append(
                     f"{path}: 'environments.{env_name}.chartVersion' must be exact SemVer "
                     f"(X.Y.Z, never 'latest'), got {chart_version!r}."
@@ -171,14 +188,14 @@ def validate_project_dict(cfg: dict[str, Any], path: str) -> list[str]:
     errors: list[str] = []
 
     name = cfg.get("name")
-    if not isinstance(name, str) or not DNS_LABEL_RE.match(name):
+    if not isinstance(name, str) or not DNS_LABEL_RE.fullmatch(name):
         errors.append(
             f"{path}: 'name' must be a lowercase DNS label (^[a-z0-9](?:[a-z0-9-]{{0,61}}"
             f"[a-z0-9])?$), got {name!r}."
         )
 
     prefix = cfg.get("namespacePrefix")
-    if not isinstance(prefix, str) or not DNS_LABEL_RE.match(prefix):
+    if not isinstance(prefix, str) or not DNS_LABEL_RE.fullmatch(prefix):
         errors.append(f"{path}: 'namespacePrefix' must be a lowercase DNS label, got {prefix!r}.")
     elif prefix in RESERVED_PREFIXES or prefix.startswith(RESERVED_PREFIX_WILDCARDS):
         errors.append(
@@ -187,7 +204,7 @@ def validate_project_dict(cfg: dict[str, Any], path: str) -> list[str]:
         )
 
     tailnet = cfg.get("tailnet")
-    if not isinstance(tailnet, str) or not HOSTNAME_RE.match(tailnet.strip()):
+    if not isinstance(tailnet, str) or not HOSTNAME_RE.fullmatch(tailnet):
         errors.append(f"{path}: 'tailnet' must be a valid hostname, got {tailnet!r}.")
 
     values_base_path = cfg.get("valuesBasePath")
@@ -201,10 +218,10 @@ def validate_project_dict(cfg: dict[str, Any], path: str) -> list[str]:
         secrets_base_path = cfg["secretsBasePath"]
         if not isinstance(secrets_base_path, str):
             errors.append(f"{path}: 'secretsBasePath' must be a string.")
-        elif secrets_base_path.strip() and not _is_safe_relative_path(secrets_base_path):
+        elif secrets_base_path != "" and not _is_safe_relative_path(secrets_base_path):
             errors.append(
-                f"{path}: 'secretsBasePath' must be a relative path without '..', "
-                f"got {secrets_base_path!r}."
+                f"{path}: 'secretsBasePath' must be a relative path without '..' or "
+                f"surrounding whitespace, got {secrets_base_path!r}."
             )
 
     errors.extend(_validate_repo(cfg.get("repo"), path))

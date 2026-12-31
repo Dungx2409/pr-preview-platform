@@ -78,7 +78,13 @@ kubectl create secret generic <app>-<env>-secrets \
   --dry-run=client -o yaml \
 | kubeseal --controller-namespace kube-system --format yaml \
   > deploy/secrets/<env>/sealed-secret.yaml
+yq -i '.metadata.annotations["argocd.argoproj.io/sync-wave"] = "-2"' deploy/secrets/<env>/sealed-secret.yaml
 ```
+
+> **Why `sync-wave: "-2"` is mandatory:** `charts/app` v2 runs Knex/DB migration Jobs at sync wave
+> `"-1"` mounting `secrets.existingSecretName`. Without `argocd.argoproj.io/sync-wave: "-2"`,
+> Argo CD submits the `SealedSecret` at wave `"0"` and deadlocks first-time `dev`, `staging`, and
+> `prod` bootstrap waiting for the migration Job to read a Secret that has not been created yet.
 
 Set `secrets.existingSecretName: <app>-<env>-secrets` in the overlay and enable
 `useExistingSecret: true` only on services that require credentials (never on public frontend

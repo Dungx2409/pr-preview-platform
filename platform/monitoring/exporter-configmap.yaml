@@ -76,7 +76,9 @@ data:
         if _is_excluded_namespace(ns_name):
             return None
         labels = metadata.get("labels") or {}
-        if labels.get("preview") == "true":
+        annotations = metadata.get("annotations") or {}
+        preview_label = (annotations.get("platform.pr-preview/label") or "").strip() or "preview"
+        if labels.get("preview") == "true" or labels.get(preview_label) == "true":
             match = PREVIEW_LABEL_NS_PATTERN.match(ns_name)
             if match:
                 return match.group(1)

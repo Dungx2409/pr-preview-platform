@@ -5,6 +5,7 @@
 {{- $valuesBase := trimSuffix "/" .Values.valuesBasePath -}}
 {{- $prefix := .Values.namespacePrefix -}}
 {{- $repoSlug := include "project-bundle.repoSlug" . -}}
+{{- $previewLabel := .Values.repo.previewLabel | default "preview" -}}
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
@@ -23,7 +24,7 @@ spec:
           owner: {{ .Values.repo.owner | quote }}
           repo: {{ .Values.repo.name | quote }}
           labels:
-            - {{ .Values.repo.previewLabel | default "preview" | quote }}
+            - {{ $previewLabel | quote }}
           tokenRef:
             secretName: github-token
             key: token
@@ -38,6 +39,7 @@ spec:
         pr: '{{ "{{ .number }}" }}'
       annotations:
         {{- include "project-bundle.annotations" . | nindent 8 }}
+        platform.pr-preview/label: {{ $previewLabel | quote }}
       finalizers:
         - resources-finalizer.argocd.argoproj.io
     spec:
@@ -52,6 +54,8 @@ spec:
               - {{ printf "$values/%s/preview.yaml" $valuesBase | quote }}
             valuesObject:
               env: '{{ $prefix }}-pr-{{ "{{ .number }}" }}'
+              repo:
+                label: {{ $previewLabel | quote }}
               pr:
                 number: '{{ "{{ .number }}" }}'
               gitSha: '{{ "{{ .head_sha }}" }}'
@@ -64,9 +68,11 @@ spec:
                 create: true
                 name: '{{ $prefix }}-pr-{{ "{{ .number }}" }}'
                 extraLabels:
+                  preview: "true"
                   platform.pr-preview/project: {{ .Values.name | quote }}
                 extraAnnotations:
                   platform.pr-preview/repo: {{ $repoSlug | quote }}
+                  platform.pr-preview/label: {{ $previewLabel | quote }}
               configMap:
                 data:
                   FRONTEND_URL: 'https://{{ $prefix }}-pr-{{ "{{ .number }}" }}.{{ .Values.tailnet }}'

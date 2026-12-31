@@ -89,9 +89,14 @@ def test_cloudflared_manifests_hardened_and_valid() -> None:
     container = containers[0]
     image = container["image"]
     assert image.startswith("cloudflare/cloudflared:")
-    assert not image.endswith(":latest")
-    tag = image.split(":", 1)[1]
-    assert tag and "@" not in tag or tag
+    assert ":latest" not in image
+    assert re.fullmatch(r"^[^:@]+:[^:@]+@sha256:[0-9a-f]{64}$", image), (
+        f"cloudflared image must be pinned by tag and sha256 digest, got {image!r}"
+    )
+    tag = image.split(":", 1)[1].split("@", 1)[0]
+    assert re.fullmatch(r"^\d+\.\d+\.\d+$", tag), (
+        f"cloudflared tag must be exact semver, got {tag!r}"
+    )
 
     container_sec = container["securityContext"]
     assert container_sec["runAsNonRoot"] is True
@@ -126,7 +131,7 @@ def test_cloudflared_manifests_hardened_and_valid() -> None:
         assert liveness["tcpSocket"]["port"] == "metrics"
 
     versions_text = VERSIONS_DOC.read_text(encoding="utf-8")
-    assert tag in versions_text, f"cloudflared tag {tag!r} missing from docs/versions.md"
+    assert image in versions_text, f"cloudflared image {image!r} missing from docs/versions.md"
 
     default_deny = [
         doc

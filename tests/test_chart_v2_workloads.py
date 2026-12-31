@@ -284,7 +284,12 @@ def test_pvc_and_extra_volumes_and_pdb(tmp_path: Path) -> None:
                         "name": "uploads",
                         "size": "20Gi",
                         "keepOnDelete": True,
-                    }
+                    },
+                    {
+                        "name": "cache",
+                        "size": "5Gi",
+                        "keepOnDelete": False,
+                    },
                 ]
             },
             "pdb": {
@@ -321,8 +326,17 @@ def test_pvc_and_extra_volumes_and_pdb(tmp_path: Path) -> None:
 
     pvc = objs[("PersistentVolumeClaim", "test-app-uploads")]
     assert pvc["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
+    assert (
+        pvc["metadata"]["annotations"]["argocd.argoproj.io/sync-options"]
+        == "Prune=false,Delete=false"
+    )
     assert pvc["spec"]["resources"]["requests"]["storage"] == "20Gi"
     assert pvc["spec"]["accessModes"] == ["ReadWriteOnce"]
+
+    cache_pvc = objs[("PersistentVolumeClaim", "test-app-cache")]
+    cache_annotations = cache_pvc["metadata"].get("annotations", {})
+    assert "helm.sh/resource-policy" not in cache_annotations
+    assert "argocd.argoproj.io/sync-options" not in cache_annotations
 
     backend_pod = objs[("Deployment", "test-app-backend")]["spec"]["template"]["spec"]
     backend_mounts = backend_pod["containers"][0]["volumeMounts"]
