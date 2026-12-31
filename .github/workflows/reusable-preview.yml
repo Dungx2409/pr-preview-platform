@@ -1,0 +1,389 @@
+---
+name: Reusable PR Preview Build & Notify
+
+"on":
+  workflow_call:
+    inputs:
+      values_file:
+        description: "Path to base values YAML declaring services"
+        required: false
+        type: string
+        default: "deploy/values/base.yaml"
+      ns_prefix:
+        description: "Project namespace prefix (must match projects/<app>.yaml)"
+        required: true
+        type: string
+      tailnet_name:
+        description: "Tailscale MagicDNS suffix (e.g. taildc1471.ts.net)"
+        required: true
+        type: string
+      preview_label:
+        description: "PR label required to trigger preview build"
+        required: false
+        type: string
+        default: "preview"
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    name: Load Preview Matrix Configuration
+    if: >-
+      contains(github.event.pull_request.labels.*.name, inputs.preview_label) &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      services: ${{ steps.config.outputs.services }}
+      tag_8: ${{ steps.meta.outputs.tag_8 }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Cache yq
+        id: cache-yq
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.2.2
+        with:
+          path: /usr/local/bin/yq
+          key: yq-${{ runner.os }}-v4.45.1
+
+      - name: Install yq
+        if: steps.cache-yq.outputs.cache-hit != 'true'
+        env:
+          YQ_VERSION: "v4.45.1"
+        run: |
+          set -euo pipefail
+          YQ_URL="https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          sudo curl -sSL "${YQ_URL}" -o /usr/local/bin/yq
+          sudo chmod +x /usr/local/bin/yq
+
+      - id: config
+        name: Load services from base values file
+        env:
+          VALUES_FILE: ${{ inputs.values_file }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "$VALUES_FILE" ]; then
+            echo "ERROR: values_file '${VALUES_FILE}' not found." >&2
+            exit 1
+          fi
+          OWNER_LOWER=$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
+          SERVICES_JSON=$(yq -o=json "$VALUES_FILE" | jq -c --arg owner "$OWNER_LOWER" '
+            if ((.services // []) | length) > 0 then
+              .services
+            else
+              [{
+                name: (.app.name // "app"),
+                image: (.app.image // ("ghcr.io/" + $owner + "/" + (.app.name // "app"))),
+                port: (.app.port // 8000),
+                healthcheck: (.app.healthcheck // "/healthz"),
+                buildDir: (.app.buildDir // .app.name // "app"),
+                path: "/",
+                dockerfile: (.app.dockerfile // "")
+              }]
+            end | map({
+              name: .name,
+              image: ((.image // ("ghcr.io/" + $owner + "/" + .name)) | ascii_downcase),
+              port: ((.port // 8000) | tonumber),
+              healthcheck: (.healthcheck // "/healthz"),
+              buildDir: (.buildDir // .name),
+              path: (.path // "/"),
+              dockerfile: (.dockerfile // "")
+            })
+          ')
+          COUNT=$(printf '%s' "$SERVICES_JSON" | jq -r 'length')
+          if [ "$COUNT" -le 0 ]; then
+            echo "ERROR: No services resolved from '${VALUES_FILE}'." >&2
+            exit 1
+          fi
+          echo "services=${SERVICES_JSON}" >> "$GITHUB_OUTPUT"
+
+      - id: meta
+        name: Compute 8-char preview tag and short SHA
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          NS_PREFIX: ${{ inputs.ns_prefix }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA_7=$(printf '%s' "$HEAD_SHA" | cut -c1-7)
+          SHORT_SHA_8=$(printf '%s' "$HEAD_SHA" | cut -c1-8)
+          TAG_8="${NS_PREFIX}-${PR_NUMBER}-${SHORT_SHA_8}"
+          echo "tag_8=${TAG_8}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA_7}" >> "$GITHUB_OUTPUT"
+
+  build-preview:
+    name: Build Preview (${{ matrix.service.name }})
+    needs: setup
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        service: ${{ fromJson(needs.setup.outputs.services) }}
+
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.10.0
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.3.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: service_action
+        name: Detect service changes or retag unchanged image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE_SHA: ${{ github.event.before }}
+          IMAGE_NAME: ${{ matrix.service.image }}
+          SERVICE_NAME: ${{ matrix.service.name }}
+          BUILD_DIR_INPUT: ${{ matrix.service.buildDir }}
+          DOCKERFILE_INPUT: ${{ matrix.service.dockerfile }}
+          NS_PREFIX: ${{ inputs.ns_prefix }}
+          NEW_TAG: ${{ needs.setup.outputs.tag_8 }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          OWNER_LOWER=$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
+          BUILD_DIR="$BUILD_DIR_INPUT"
+          if [ -z "$BUILD_DIR" ] || [ ! -d "$BUILD_DIR" ]; then
+            echo "ERROR: buildDir '${BUILD_DIR}' for service '${SERVICE_NAME}' does not exist." >&2
+            exit 1
+          fi
+
+          if [ -n "$DOCKERFILE_INPUT" ]; then
+            if [ -f "$DOCKERFILE_INPUT" ]; then
+              DOCKERFILE_PATH="$DOCKERFILE_INPUT"
+            elif [ -f "${BUILD_DIR}/${DOCKERFILE_INPUT}" ]; then
+              DOCKERFILE_PATH="${BUILD_DIR}/${DOCKERFILE_INPUT}"
+            else
+              echo "ERROR: Dockerfile '${DOCKERFILE_INPUT}' not found." >&2
+              exit 1
+            fi
+          else
+            DOCKERFILE_PATH="${BUILD_DIR}/Dockerfile"
+          fi
+          if [ ! -f "$DOCKERFILE_PATH" ]; then
+            echo "ERROR: Dockerfile '${DOCKERFILE_PATH}' not found." >&2
+            exit 1
+          fi
+
+          echo "build_dir=${BUILD_DIR}" >> "$GITHUB_OUTPUT"
+          echo "dockerfile=${DOCKERFILE_PATH}" >> "$GITHUB_OUTPUT"
+
+          CHANGED=false
+          if [ -n "$BASE_SHA" ] && ! git rev-parse --verify "${BASE_SHA}^{commit}" >/dev/null 2>&1; then
+            git fetch origin "$BASE_REF" --depth=50 || true
+          fi
+
+          MERGE_BASE=$(git merge-base "$BASE_SHA" HEAD 2>/dev/null || \
+            git merge-base "origin/${BASE_REF}" HEAD 2>/dev/null || \
+            printf '%s' "$BASE_SHA")
+
+          if [ -z "$MERGE_BASE" ] || ! git rev-parse --verify "${MERGE_BASE}^{commit}" >/dev/null 2>&1; then
+            echo "Unable to determine merge base; defaulting to build."
+            CHANGED=true
+          else
+            DIFF_FILES=$(git diff --name-only "$MERGE_BASE" HEAD -- "$BUILD_DIR" "$DOCKERFILE_PATH" || true)
+            if [ -n "$DIFF_FILES" ]; then
+              echo "Changes detected for ${SERVICE_NAME}:"
+              printf '%s\n' "$DIFF_FILES"
+              CHANGED=true
+            else
+              echo "No changes detected in ${BUILD_DIR} or ${DOCKERFILE_PATH}."
+            fi
+          fi
+
+          ACTION="build"
+          if [ "$CHANGED" = "false" ]; then
+            IMAGE_NO_DIGEST="${IMAGE_NAME%%@*}"
+            PACKAGE_NAME=$(basename "$IMAGE_NO_DIGEST" | tr '[:upper:]' '[:lower:]')
+            TAG_PREFIX="${NS_PREFIX}-${PR_NUMBER}-"
+
+            OLD_TAG=$(gh api "users/${OWNER_LOWER}/packages/container/${PACKAGE_NAME}/versions" \
+              --paginate 2>/dev/null \
+              | jq -r --arg prefix "$TAG_PREFIX" --arg new_tag "$NEW_TAG" \
+                '.[]? | .metadata.container.tags[]? | select(startswith($prefix) and . != $new_tag)' \
+              | head -n 1 || true)
+
+            if [ -z "$OLD_TAG" ]; then
+              OLD_TAG=$(gh api "orgs/${OWNER_LOWER}/packages/container/${PACKAGE_NAME}/versions" \
+                --paginate 2>/dev/null \
+                | jq -r --arg prefix "$TAG_PREFIX" --arg new_tag "$NEW_TAG" \
+                  '.[]? | .metadata.container.tags[]? | select(startswith($prefix) and . != $new_tag)' \
+                | head -n 1 || true)
+            fi
+
+            if [ -z "$OLD_TAG" ] && [ -n "$BEFORE_SHA" ] && \
+               [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+              BEFORE_SHA_8=$(printf '%s' "$BEFORE_SHA" | cut -c1-8)
+              CANDIDATE_TAG="${NS_PREFIX}-${PR_NUMBER}-${BEFORE_SHA_8}"
+              if [ "$CANDIDATE_TAG" != "$NEW_TAG" ]; then
+                OLD_TAG="$CANDIDATE_TAG"
+              fi
+            fi
+
+            if [ -n "$OLD_TAG" ]; then
+              echo "Retagging ${IMAGE_NAME}:${OLD_TAG} -> ${IMAGE_NAME}:${NEW_TAG}..."
+              if docker buildx imagetools create \
+                --tag "${IMAGE_NAME}:${NEW_TAG}" \
+                "${IMAGE_NAME}:${OLD_TAG}"; then
+                ACTION="retagged"
+              else
+                echo "Retag failed; falling back to fresh build."
+              fi
+            else
+              echo "No prior PR image found for ${PACKAGE_NAME}; building fresh."
+            fi
+          fi
+
+          echo "action=${ACTION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build local container image with BuildKit GHA cache
+        if: steps.service_action.outputs.action == 'build'
+        uses: docker/build-push-action@471d1dc4e07e5cdedd4c2171150001c434f0b7a4 # v6.15.0
+        with:
+          context: ${{ steps.service_action.outputs.build_dir }}
+          file: ${{ steps.service_action.outputs.dockerfile }}
+          load: true
+          push: false
+          tags: ${{ matrix.service.image }}:${{ needs.setup.outputs.tag_8 }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
+            org.opencontainers.image.description=PR Preview image for PR #${{ github.event.pull_request.number }}
+          cache-from: type=gha,scope=preview-${{ matrix.service.name }}
+          cache-to: type=gha,mode=max,scope=preview-${{ matrix.service.name }}
+
+      - name: Scan local container image with Trivy
+        if: steps.service_action.outputs.action == 'build'
+        uses: aquasecurity/trivy-action@1f0aa582c8c8f5f7639610d6d38baddfea4fdcee # v0.30.0
+        with:
+          image-ref: "${{ matrix.service.image }}:${{ needs.setup.outputs.tag_8 }}"
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: "os,library"
+          severity: "CRITICAL,HIGH"
+
+      - name: Push verified container image to GHCR
+        if: steps.service_action.outputs.action == 'build'
+        env:
+          IMAGE_NAME: ${{ matrix.service.image }}
+          NEW_TAG: ${{ needs.setup.outputs.tag_8 }}
+        run: |
+          set -euo pipefail
+          docker push "${IMAGE_NAME}:${NEW_TAG}"
+
+  notify-preview:
+    name: Update PR Comment & Deployment Status
+    needs: [setup, build-preview]
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      deployments: write
+
+    steps:
+      - name: Upsert PR comment with preview link
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          NS_PREFIX: ${{ inputs.ns_prefix }}
+          TAILNET_NAME: ${{ inputs.tailnet_name }}
+          TAG_8: ${{ needs.setup.outputs.tag_8 }}
+          SHORT_SHA: ${{ needs.setup.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          ENV_NAME="${NS_PREFIX}-pr-${PR_NUMBER}"
+          PREVIEW_URL="https://${ENV_NAME}.${TAILNET_NAME}/"
+          MARKER="<!-- pr-preview-platform-comment -->"
+
+          BODY=$(cat <<EOF
+          ${MARKER}
+          ### PR Preview Environment Ready
+
+          | Property | Value |
+          |---|---|
+          | **Preview URL** | [${PREVIEW_URL}](${PREVIEW_URL}) |
+          | **Environment** | \`${ENV_NAME}\` |
+          | **Image Tag** | \`${TAG_8}\` |
+          | **Commit** | \`${SHORT_SHA}\` |
+          | **Status** | Pushed to GHCR; live once Argo CD reconciles (~30-60s) |
+
+          > Access restricted to authenticated members of the Tailscale tailnet (\`${TAILNET_NAME}\`).
+          EOF
+          )
+
+          COMMENT_ID=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+            | jq -r --arg marker "$MARKER" \
+              '.[] | select(.body | contains($marker)) | .id' | head -n 1)
+
+          if [ -n "$COMMENT_ID" ]; then
+            gh api -X PATCH "repos/${REPO}/issues/comments/${COMMENT_ID}" -f body="$BODY"
+          else
+            gh api -X POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -f body="$BODY"
+          fi
+
+      - name: Create GitHub Deployment status
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_ID: ${{ github.run_id }}
+          NS_PREFIX: ${{ inputs.ns_prefix }}
+          TAILNET_NAME: ${{ inputs.tailnet_name }}
+        run: |
+          set -euo pipefail
+          ENV_NAME="${NS_PREFIX}-pr-${PR_NUMBER}"
+          PREVIEW_URL="https://${ENV_NAME}.${TAILNET_NAME}/"
+          RUN_URL="https://github.com/${REPO}/actions/runs/${RUN_ID}"
+
+          DEPLOY_PAYLOAD=$(jq -n \
+            --arg ref "$HEAD_SHA" \
+            --arg env "$ENV_NAME" \
+            --arg desc "PR #${PR_NUMBER} preview" \
+            '{ref: $ref, environment: $env, auto_merge: false, required_contexts: [], description: $desc}')
+
+          DEPLOYMENT_ID=$(printf '%s' "$DEPLOY_PAYLOAD" \
+            | gh api -X POST "repos/${REPO}/deployments" --input - --jq '.id')
+
+          if [ -n "$DEPLOYMENT_ID" ] && [ "$DEPLOYMENT_ID" != "null" ]; then
+            STATUS_PAYLOAD=$(jq -n \
+              --arg env "$ENV_NAME" \
+              --arg env_url "$PREVIEW_URL" \
+              --arg log_url "$RUN_URL" \
+              '{state: "success", environment: $env, environment_url: $env_url, log_url: $log_url}')
+            printf '%s' "$STATUS_PAYLOAD" \
+              | gh api -X POST "repos/${REPO}/deployments/${DEPLOYMENT_ID}/statuses" --input -
+          fi

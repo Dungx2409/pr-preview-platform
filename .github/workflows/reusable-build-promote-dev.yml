@@ -1,0 +1,328 @@
+---
+name: Reusable Build & Promote to Dev
+
+"on":
+  workflow_call:
+    inputs:
+      base_values_file:
+        description: "Path to base values YAML declaring services"
+        required: false
+        type: string
+        default: "deploy/values/base.yaml"
+      dev_values_file:
+        description: "Path to dev overlay values YAML to update with digests"
+        required: false
+        type: string
+        default: "deploy/values/dev.yaml"
+      base_branch:
+        description: "Base branch for the automated dev promotion PR"
+        required: false
+        type: string
+        default: "main"
+    secrets:
+      GITOPS_PR_TOKEN:
+        description: "Fine-grained PAT with contents:write and pull-requests:write"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    name: Load Services Matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      services: ${{ steps.config.outputs.services }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Cache yq
+        id: cache-yq
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.2.2
+        with:
+          path: /usr/local/bin/yq
+          key: yq-${{ runner.os }}-v4.45.1
+
+      - name: Install yq
+        if: steps.cache-yq.outputs.cache-hit != 'true'
+        env:
+          YQ_VERSION: "v4.45.1"
+        run: |
+          set -euo pipefail
+          YQ_URL="https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          sudo curl -sSL "${YQ_URL}" -o /usr/local/bin/yq
+          sudo chmod +x /usr/local/bin/yq
+
+      - id: config
+        name: Load services from base values file
+        env:
+          BASE_VALUES_FILE: ${{ inputs.base_values_file }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "$BASE_VALUES_FILE" ]; then
+            echo "ERROR: base_values_file '${BASE_VALUES_FILE}' not found." >&2
+            exit 1
+          fi
+          OWNER_LOWER=$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
+          SERVICES_JSON=$(yq -o=json "$BASE_VALUES_FILE" | jq -c --arg owner "$OWNER_LOWER" '
+            if ((.services // []) | length) > 0 then
+              .services
+            else
+              [{
+                name: (.app.name // "app"),
+                image: (.app.image // ("ghcr.io/" + $owner + "/" + (.app.name // "app"))),
+                buildDir: (.app.buildDir // .app.name // "app"),
+                dockerfile: (.app.dockerfile // "")
+              }]
+            end | map({
+              name: .name,
+              image: ((.image // ("ghcr.io/" + $owner + "/" + .name)) | ascii_downcase),
+              buildDir: (.buildDir // .name),
+              dockerfile: (.dockerfile // "")
+            })
+          ')
+          COUNT=$(printf '%s' "$SERVICES_JSON" | jq -r 'length')
+          if [ "$COUNT" -le 0 ]; then
+            echo "ERROR: No services resolved from '${BASE_VALUES_FILE}'." >&2
+            exit 1
+          fi
+          echo "services=${SERVICES_JSON}" >> "$GITHUB_OUTPUT"
+
+      - id: meta
+        name: Set short commit SHA
+        run: |
+          set -euo pipefail
+          SHORT_SHA=$(git rev-parse --short=8 HEAD)
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+  build-and-push:
+    name: Build, Scan & Push (${{ matrix.service.name }})
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        service: ${{ fromJson(needs.setup.outputs.services) }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.10.0
+
+      - id: paths
+        name: Resolve build directory and Dockerfile
+        env:
+          SERVICE_NAME: ${{ matrix.service.name }}
+          BUILD_DIR_INPUT: ${{ matrix.service.buildDir }}
+          DOCKERFILE_INPUT: ${{ matrix.service.dockerfile }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BUILD_DIR_INPUT" ] || [ ! -d "$BUILD_DIR_INPUT" ]; then
+            echo "ERROR: buildDir '${BUILD_DIR_INPUT}' for '${SERVICE_NAME}' not found." >&2
+            exit 1
+          fi
+          if [ -n "$DOCKERFILE_INPUT" ]; then
+            if [ -f "$DOCKERFILE_INPUT" ]; then
+              DOCKERFILE_PATH="$DOCKERFILE_INPUT"
+            elif [ -f "${BUILD_DIR_INPUT}/${DOCKERFILE_INPUT}" ]; then
+              DOCKERFILE_PATH="${BUILD_DIR_INPUT}/${DOCKERFILE_INPUT}"
+            else
+              echo "ERROR: Dockerfile '${DOCKERFILE_INPUT}' not found." >&2
+              exit 1
+            fi
+          else
+            DOCKERFILE_PATH="${BUILD_DIR_INPUT}/Dockerfile"
+          fi
+          if [ ! -f "$DOCKERFILE_PATH" ]; then
+            echo "ERROR: Dockerfile '${DOCKERFILE_PATH}' not found." >&2
+            exit 1
+          fi
+          echo "build_dir=${BUILD_DIR_INPUT}" >> "$GITHUB_OUTPUT"
+          echo "dockerfile=${DOCKERFILE_PATH}" >> "$GITHUB_OUTPUT"
+
+      - name: Build local container image with BuildKit GHA cache
+        uses: docker/build-push-action@471d1dc4e07e5cdedd4c2171150001c434f0b7a4 # v6.15.0
+        with:
+          context: ${{ steps.paths.outputs.build_dir }}
+          file: ${{ steps.paths.outputs.dockerfile }}
+          load: true
+          push: false
+          tags: ${{ matrix.service.image }}:sha-${{ needs.setup.outputs.short_sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=dev-${{ matrix.service.name }}
+          cache-to: type=gha,mode=max,scope=dev-${{ matrix.service.name }}
+
+      - name: Scan local container image with Trivy
+        uses: aquasecurity/trivy-action@1f0aa582c8c8f5f7639610d6d38baddfea4fdcee # v0.30.0
+        with:
+          image-ref: "${{ matrix.service.image }}:sha-${{ needs.setup.outputs.short_sha }}"
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: "os,library"
+          severity: "CRITICAL,HIGH"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.3.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push verified container image to GHCR
+        env:
+          IMAGE_NAME: ${{ matrix.service.image }}
+          SHORT_SHA: ${{ needs.setup.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          docker push "${IMAGE_NAME}:sha-${SHORT_SHA}"
+
+  open-dev-pr:
+    name: Pin Digests & Open Dev GitOps PR
+    needs: [setup, build-and-push]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Checkout base branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          ref: ${{ inputs.base_branch }}
+          token: ${{ secrets.GITOPS_PR_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.10.0
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.3.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache yq
+        id: cache-yq
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.2.2
+        with:
+          path: /usr/local/bin/yq
+          key: yq-${{ runner.os }}-v4.45.1
+
+      - name: Install yq
+        if: steps.cache-yq.outputs.cache-hit != 'true'
+        env:
+          YQ_VERSION: "v4.45.1"
+        run: |
+          set -euo pipefail
+          YQ_URL="https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          sudo curl -sSL "${YQ_URL}" -o /usr/local/bin/yq
+          sudo chmod +x /usr/local/bin/yq
+
+      - name: Inspect GHCR digests and update dev values file via yq
+        env:
+          SERVICES_JSON: ${{ needs.setup.outputs.services }}
+          DEV_VALUES_FILE: ${{ inputs.dev_values_file }}
+          SHORT_SHA: ${{ needs.setup.outputs.short_sha }}
+          FULL_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "$DEV_VALUES_FILE" ]; then
+            echo "ERROR: dev_values_file '${DEV_VALUES_FILE}' not found." >&2
+            exit 1
+          fi
+
+          PR_BODY="${RUNNER_TEMP}/dev-pr-body.md"
+          {
+            printf 'Automated dev promotion for commit `%s` (`%s`).\n\n' "$SHORT_SHA" "$FULL_SHA"
+            printf '| Service | Image Tag | Pinned Digest |\n'
+            printf '|---|---|---|\n'
+          } > "$PR_BODY"
+
+          TOTAL=$(printf '%s' "$SERVICES_JSON" | jq -r 'length')
+          HAS_TARGET_SERVICES=$(yq -r '(.services // []) | length' "$DEV_VALUES_FILE")
+
+          while IFS=$'\t' read -r SVC_NAME SVC_IMAGE; do
+            IMAGE_REF="${SVC_IMAGE}:sha-${SHORT_SHA}"
+            DIGEST=$(docker buildx imagetools inspect "$IMAGE_REF" --format '{{.Manifest.Digest}}')
+            if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "ERROR: Invalid or missing digest for '${IMAGE_REF}': '${DIGEST}'" >&2
+              exit 1
+            fi
+
+            export SVC_NAME SVC_DIGEST="$DIGEST"
+            if [ "$HAS_TARGET_SERVICES" -gt 0 ]; then
+              MATCH=$(yq -r '[.services[] | select(.name == strenv(SVC_NAME))] | length' "$DEV_VALUES_FILE")
+              if [ "$MATCH" -ne 1 ]; then
+                echo "ERROR: Service '${SVC_NAME}' must appear once in ${DEV_VALUES_FILE} .services[]." >&2
+                exit 1
+              fi
+              yq -i '(.services[] | select(.name == strenv(SVC_NAME)).digest) = strenv(SVC_DIGEST)' \
+                "$DEV_VALUES_FILE"
+            elif [ "$TOTAL" -eq 1 ]; then
+              yq -i '.image.digest = strenv(SVC_DIGEST)' "$DEV_VALUES_FILE"
+            else
+              echo "ERROR: ${DEV_VALUES_FILE} must declare .services[] for multi-service apps." >&2
+              exit 1
+            fi
+
+            printf '| `%s` | `sha-%s` | `%s` |\n' "$SVC_NAME" "$SHORT_SHA" "$DIGEST" >> "$PR_BODY"
+          done < <(printf '%s' "$SERVICES_JSON" | jq -r '.[] | [.name, .image] | @tsv')
+
+          export SHORT_SHA
+          yq -i '.gitSha = strenv(SHORT_SHA)' "$DEV_VALUES_FILE"
+
+      - name: Commit and open dev promotion PR
+        env:
+          GH_TOKEN: ${{ secrets.GITOPS_PR_TOKEN }}
+          REPO: ${{ github.repository }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
+          DEV_VALUES_FILE: ${{ inputs.dev_values_file }}
+          SHORT_SHA: ${{ needs.setup.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet "$DEV_VALUES_FILE"; then
+            echo "${DEV_VALUES_FILE} already up to date; nothing to commit."
+            exit 0
+          fi
+
+          BRANCH_NAME="gitops/dev-${SHORT_SHA}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$BRANCH_NAME"
+          git add "$DEV_VALUES_FILE"
+          git commit -m "chore(gitops): promote dev to ${SHORT_SHA}"
+          git push --force-with-lease -u origin "$BRANCH_NAME"
+
+          PR_BODY="${RUNNER_TEMP}/dev-pr-body.md"
+          if gh pr view "$BRANCH_NAME" --repo "$REPO" >/dev/null 2>&1; then
+            gh pr edit "$BRANCH_NAME" --repo "$REPO" --body-file "$PR_BODY"
+          else
+            gh pr create \
+              --repo "$REPO" \
+              --base "$BASE_BRANCH" \
+              --head "$BRANCH_NAME" \
+              --title "chore(gitops): promote dev to ${SHORT_SHA}" \
+              --body-file "$PR_BODY"
+          fi
