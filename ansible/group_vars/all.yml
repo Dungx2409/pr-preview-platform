@@ -6,3 +6,9 @@ swap_size: 2G
 
 # Kubeconfig is stored OUTSIDE the repo (docs/spec.md §6.2 / .agents/AGENTS.md §4).
 kubeconfig_local_path: "{{ lookup('env', 'HOME') }}/.kube/pr-preview.yaml"
+
+# Optional private GHCR pull credentials for /etc/rancher/k3s/registries.yaml.
+# Supply via Ansible Vault or `-e ghcr_pull_username=... -e ghcr_pull_token=...`.
+# Empty defaults keep runs without credentials as a no-op.
+ghcr_pull_username: ""
+ghcr_pull_token: ""

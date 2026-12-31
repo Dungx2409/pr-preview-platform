@@ -4,6 +4,26 @@
     path: /usr/local/bin/k3s
   register: k3s_master_bin
 
+- name: Ensure /etc/rancher/k3s directory exists
+  ansible.builtin.file:
+    path: /etc/rancher/k3s
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Configure private GHCR registry auth for k3s master
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/roles/common/templates/registries.yaml.j2"
+    dest: /etc/rancher/k3s/registries.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  when:
+    - (ghcr_pull_username | default('', true) | trim | length) > 0
+    - (ghcr_pull_token | default('', true) | trim | length) > 0
+
 - name: Download K3s installation script
   ansible.builtin.get_url:
     url: https://get.k3s.io

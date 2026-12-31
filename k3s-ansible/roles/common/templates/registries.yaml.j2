@@ -1,0 +1,6 @@
+---
+configs:
+  "ghcr.io":
+    auth:
+      username: {{ ghcr_pull_username | to_json }}
+      password: {{ ghcr_pull_token | to_json }}
