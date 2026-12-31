@@ -204,7 +204,11 @@ jobs:
           git checkout -B "$BRANCH_NAME"
           git add "$TARGET_VALUES_FILE"
           git commit -m "chore(gitops): promote ${TARGET_ENVIRONMENT} to ${PROMO_LABEL}"
-          git push --force-with-lease -u origin "$BRANCH_NAME"
+          REMOTE_SHA=""
+          if git fetch origin "$BRANCH_NAME" 2>/dev/null; then
+            REMOTE_SHA=$(git rev-parse --verify FETCH_HEAD 2>/dev/null || true)
+          fi
+          git push --force-with-lease="${BRANCH_NAME}:${REMOTE_SHA}" -u origin "$BRANCH_NAME"
 
           PR_BODY="${RUNNER_TEMP}/promote-pr-body.md"
           if gh pr view "$BRANCH_NAME" --repo "$REPO" >/dev/null 2>&1; then

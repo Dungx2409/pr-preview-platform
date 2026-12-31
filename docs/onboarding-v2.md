@@ -14,6 +14,21 @@ SHA-pinned reusable GitHub Actions workflows.
 | Artifact | Purpose | Trigger / Inputs |
 |---|---|---|
 | `.github/workflows/publish-chart.yml` | Validates (`helm lint`, `golden-check.sh`, `kubeconform -strict`), packages, and pushes `charts/app` to `oci://ghcr.io/<owner>/charts` | Tag `chart-v*` or `workflow_dispatch` |
+
+> **Required One-Time GHCR Step (Chart Visibility):** GHCR marks newly pushed packages as
+> **Private** by default. Immediately after pushing `chart-v2.0.0`, open
+> `https://github.com/users/<owner>/packages/container/package/charts%2Fapp/settings` (or the org
+> package settings) → **Danger Zone** → **Change package visibility** → **Public**. This allows
+> anonymous pulls from cross-repo PR CI and Argo CD.
+>
+> **Private-Chart Alternative:** Keep the package Private only if you configure GHCR read
+> credentials in Argo CD (`argocd` repository secret for `ghcr.io/<owner>/charts`) and grant
+> caller CI jobs `permissions: { contents: read, packages: read }` (for same-owner repos,
+> `reusable-manifest-check.yml` automatically authenticates to `ghcr.io` with `GITHUB_TOKEN`,
+> falling back to anonymous pull when login is unavailable).
+
+| Reusable Workflow | Purpose | Trigger / Inputs |
+|---|---|---|
 | `reusable-manifest-check.yml` | `gitleaks` (`8.27.2`), `yamllint` (`1.38.0`), pulls OCI `charts/app`, renders every overlay with `base.yaml`, validates with `kubeconform -summary -strict` | `chart_registry`, `chart_name`, `chart_version`, `values_dir`, `overlays`, `run_gitleaks` |
 | `reusable-preview.yml` | Per-service diff vs merge-base, Buildx GHA cache, local Trivy (`CRITICAL,HIGH`, blocking) before push, 8-char tag `<prefix>-<pr>-<sha8>`, retags unchanged services via `basename(image)`, blocks forks | `values_file`, `ns_prefix`, `tailnet_name`, `preview_label` |
 | `reusable-preview-cleanup.yml` | Deactivates GitHub Deployments for `<prefix>-pr-<pr>`, deletes GHCR tags using `basename(svc.image)` (never `svc.name`), updates PR comment | `values_file`, `ns_prefix`, `preview_label` |
@@ -74,7 +89,7 @@ source alongside Helm `deploy/values/`.
 
 Pin every caller to the **exact 40-char commit SHA** of `pr-preview-platform` (never `@main`):
 
-- **PR CI (`ci.yml`):** call `reusable-manifest-check.yml@<sha>` with `chart_version: "2.0.0"`.
+- **PR CI (`ci.yml`):** call `reusable-manifest-check.yml@<sha>` with `chart_version: "2.0.0"` and caller job permissions `contents: read` + `packages: read`.
 - **PR Preview (`preview.yml`):** call `reusable-preview.yml@<sha>` on `pull_request` (`opened`, `synchronize`, `reopened`, `labeled`).
 - **PR Cleanup (`preview-closed.yml`):** call `reusable-preview-cleanup.yml@<sha>` on `pull_request` (`closed`, `unlabeled`).
 - **Dev Promotion (`cd-dev.yml`):** on push to `main`, call `reusable-build-promote-dev.yml@<sha>` passing `secrets.GITOPS_PR_TOKEN`.

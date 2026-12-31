@@ -251,6 +251,13 @@ def test_build_promote_dev_scan_before_push_and_imagetools_digest() -> None:
     assert "secrets.GITOPS_PR_TOKEN" in pr_text
     assert "gitSha" in pr_text
 
+    commit_step = next(s for s in pr_job["steps"] if "--force-with-lease" in str(s.get("run", "")))
+    commit_run = commit_step["run"]
+    assert commit_run.index('git fetch origin "$BRANCH_NAME"') < commit_run.index(
+        "--force-with-lease"
+    ), "reusable-build-promote-dev.yml must fetch origin branch before --force-with-lease"
+    assert '--force-with-lease="${BRANCH_NAME}:${REMOTE_SHA}"' in commit_run
+
 
 def test_promote_env_zero_rebuild_and_digest_verification() -> None:
     wf = _load_workflow(REUSABLE_PROMOTE_ENV)
@@ -272,6 +279,15 @@ def test_promote_env_zero_rebuild_and_digest_verification() -> None:
         "reusable-promote-env.yml must bind environment: ${{ inputs.target_environment }}"
     )
     assert promote_job["permissions"] == {"contents": "read", "packages": "read"}
+
+    commit_step = next(
+        s for s in promote_job["steps"] if "--force-with-lease" in str(s.get("run", ""))
+    )
+    commit_run = commit_step["run"]
+    assert commit_run.index('git fetch origin "$BRANCH_NAME"') < commit_run.index(
+        "--force-with-lease"
+    ), "reusable-promote-env.yml must fetch origin branch before --force-with-lease"
+    assert '--force-with-lease="${BRANCH_NAME}:${REMOTE_SHA}"' in commit_run
 
 
 def test_publish_chart_runs_golden_and_kubeconform_before_push() -> None:
@@ -299,11 +315,17 @@ def test_publish_chart_runs_golden_and_kubeconform_before_push() -> None:
 
 
 def test_reusable_manifest_check_contract_and_pinned_tools() -> None:
+    wf = _load_workflow(REUSABLE_MANIFEST_CHECK)
+    assert wf["jobs"]["manifest-check"]["permissions"] == {
+        "contents": "read",
+        "packages": "read",
+    }
     text = _read_workflow_text(REUSABLE_MANIFEST_CHECK)
     for pinned in ("8.27.2", "1.38.0", "v3.22.1", "0.6.7", "v4.45.1"):
         assert pinned in text, f"{REUSABLE_MANIFEST_CHECK} must pin tool version {pinned}"
     assert "gitleaks detect" in text
     assert "yamllint" in text
+    assert "helm registry login ghcr.io" in text
     assert "helm pull" in text
     assert "kubeconform -summary -strict" in text
     assert "base.yaml" in text
@@ -318,6 +340,8 @@ def test_reusable_manifest_check_contract_and_pinned_tools() -> None:
         ".github/workflows",
         "projects/",
         "GITOPS_PR_TOKEN",
+        "Public",
+        "packages: read",
     ],
 )
 def test_onboarding_v2_doc_covers_five_steps(needle: str) -> None:

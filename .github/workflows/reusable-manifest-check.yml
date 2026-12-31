@@ -44,6 +44,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      packages: read
 
     steps:
       - name: Checkout repository
@@ -129,6 +130,8 @@ jobs:
           CHART_VERSION: ${{ inputs.chart_version }}
           VALUES_DIR: ${{ inputs.values_dir }}
           OVERLAYS: ${{ inputs.overlays }}
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           BASE_FILE="${VALUES_DIR}/base.yaml"
@@ -140,6 +143,16 @@ jobs:
           REGISTRY_NORM=$(printf '%s' "$CHART_REGISTRY" | tr '[:upper:]' '[:lower:]' | sed 's:/*$::')
           if [[ "$REGISTRY_NORM" != oci://* ]]; then
             REGISTRY_NORM="oci://${REGISTRY_NORM}"
+          fi
+
+          REGISTRY_HOST=$(printf '%s' "$REGISTRY_NORM" | sed 's|^oci://||' | cut -d/ -f1)
+          if [ "$REGISTRY_HOST" = "ghcr.io" ] && [ -n "$GHCR_TOKEN" ]; then
+            if printf '%s' "$GHCR_TOKEN" \
+              | helm registry login ghcr.io --username "$GHCR_ACTOR" --password-stdin; then
+              echo "Authenticated to ghcr.io for OCI chart pull."
+            else
+              echo "WARNING: ghcr.io login failed; falling back to anonymous pull." >&2
+            fi
           fi
 
           CHART_DIR="${RUNNER_TEMP}/pulled-chart"
