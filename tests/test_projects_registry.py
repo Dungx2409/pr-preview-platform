@@ -118,13 +118,54 @@ def test_template_example_is_valid() -> None:
 
 @pytest.mark.parametrize(
     "reserved_prefix",
-    ["preview", "pr", "shared", "argocd", "kube-system", "tailscale", "cloudflared", "monitoring"],
+    [
+        "preview",
+        "pr",
+        "shared",
+        "argocd",
+        "kube-system",
+        "tailscale",
+        "cloudflared",
+        "monitoring",
+        "preview-foo",
+        "pr-foo",
+    ],
 )
 def test_validate_rejects_reserved_prefixes(reserved_prefix: str) -> None:
     validator = _load_validator()
     cfg = _valid_project(namespace_prefix=reserved_prefix)
     errors = validator.validate_project_dict(cfg, "projects/bad.yaml")
     assert any(reserved_prefix in err and "namespacePrefix" in err for err in errors)
+
+
+@pytest.mark.parametrize(
+    ("first_prefix", "second_prefix"),
+    [
+        ("auction", "auction-pr"),
+        ("auction-pr", "auction"),
+        ("auction", "auction-pr-v2"),
+        ("auction-pr-v2", "auction"),
+    ],
+)
+def test_validate_rejects_wildcard_prefix_overlap(
+    tmp_path: Path, first_prefix: str, second_prefix: str
+) -> None:
+    validator = _load_validator()
+    proj_first = _valid_project(
+        name="alpha-app",
+        namespace_prefix=first_prefix,
+        repo_name="alpha-app",
+    )
+    proj_second = _valid_project(
+        name="beta-app",
+        namespace_prefix=second_prefix,
+        repo_name="beta-app",
+    )
+    (tmp_path / "aaa.yaml").write_text(yaml.safe_dump(proj_first), encoding="utf-8")
+    (tmp_path / "zzz.yaml").write_text(yaml.safe_dump(proj_second), encoding="utf-8")
+
+    errors = validator.validate_projects_dir(tmp_path)
+    assert any("namespacePrefix" in err and "overlap" in err.lower() for err in errors)
 
 
 def test_validate_rejects_duplicate_and_reserved_prefixes(tmp_path: Path) -> None:
@@ -318,6 +359,41 @@ def test_project_bundle_omits_secrets_source_when_unset(tmp_path: Path) -> None:
     for env_name in ("dev", "staging", "prod"):
         app = objs[("Application", f"auction-web-{env_name}")]
         assert len(app["spec"]["sources"]) == 2
+
+
+def test_project_bundle_renders_only_explicitly_enabled_environments(tmp_path: Path) -> None:
+    cfg = {
+        "name": "partial-app",
+        "repo": {
+            "url": "https://github.com/Dungx2409/partial-app.git",
+            "owner": "Dungx2409",
+            "name": "partial-app",
+            "defaultBranch": "main",
+            "previewLabel": "preview",
+        },
+        "namespacePrefix": "partial",
+        "tailnet": "tailnet-example.ts.net",
+        "chart": {
+            "repoURL": "ghcr.io/dungx2409/charts",
+            "name": "app",
+            "version": "2.0.0",
+        },
+        "valuesBasePath": "deploy/values",
+        "environments": {
+            "dev": {
+                "enabled": True,
+                "autoSync": True,
+            },
+        },
+    }
+    values_file = tmp_path / "partial-app.yaml"
+    values_file.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+    _, docs = _render_bundle(values_file)
+    appsets = [doc["metadata"]["name"] for doc in docs if doc["kind"] == "ApplicationSet"]
+    apps = [doc["metadata"]["name"] for doc in docs if doc["kind"] == "Application"]
+    assert appsets == []
+    assert apps == ["partial-app-dev"]
 
 
 def test_project_bundle_renders_from_template_example() -> None:

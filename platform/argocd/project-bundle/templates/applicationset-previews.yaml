@@ -1,6 +1,6 @@
 {{- $envs := .Values.environments | default dict -}}
 {{- $preview := $envs.preview | default dict -}}
-{{- if ne $preview.enabled false -}}
+{{- if $preview.enabled -}}
 {{- $defaultCluster := include "project-bundle.defaultCluster" . -}}
 {{- $valuesBase := trimSuffix "/" .Values.valuesBasePath -}}
 {{- $prefix := .Values.namespacePrefix -}}

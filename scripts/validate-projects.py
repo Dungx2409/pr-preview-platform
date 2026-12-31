@@ -25,6 +25,7 @@ RESERVED_PREFIXES = frozenset(
         "monitoring",
     }
 )
+RESERVED_PREFIX_WILDCARDS = ("preview-", "pr-")
 KNOWN_ENVIRONMENTS = frozenset({"preview", "dev", "staging", "prod"})
 MANAGED_ENVIRONMENTS = ("dev", "staging", "prod")
 
@@ -179,8 +180,11 @@ def validate_project_dict(cfg: dict[str, Any], path: str) -> list[str]:
     prefix = cfg.get("namespacePrefix")
     if not isinstance(prefix, str) or not DNS_LABEL_RE.match(prefix):
         errors.append(f"{path}: 'namespacePrefix' must be a lowercase DNS label, got {prefix!r}.")
-    elif prefix in RESERVED_PREFIXES:
-        errors.append(f"{path}: 'namespacePrefix' value {prefix!r} is reserved and cannot be used.")
+    elif prefix in RESERVED_PREFIXES or prefix.startswith(RESERVED_PREFIX_WILDCARDS):
+        errors.append(
+            f"{path}: 'namespacePrefix' value {prefix!r} is reserved (or collides with "
+            "legacy preview-*/pr-* wildcards) and cannot be used."
+        )
 
     tailnet = cfg.get("tailnet")
     if not isinstance(tailnet, str) or not HOSTNAME_RE.match(tailnet.strip()):
@@ -249,6 +253,18 @@ def validate_projects_dir(projects_dir: Path) -> list[str]:
                     f"(already defined in {seen_prefixes[prefix]})."
                 )
             else:
+                for existing_prefix, existing_label in seen_prefixes.items():
+                    if (
+                        prefix == f"{existing_prefix}-pr"
+                        or prefix.startswith(f"{existing_prefix}-pr-")
+                        or existing_prefix == f"{prefix}-pr"
+                        or existing_prefix.startswith(f"{prefix}-pr-")
+                    ):
+                        errors.append(
+                            f"{label}: 'namespacePrefix' {prefix!r} overlaps with "
+                            f"wildcard '<prefix>-pr-*' of {existing_prefix!r} "
+                            f"(defined in {existing_label})."
+                        )
                 seen_prefixes[prefix] = label
 
     return errors
