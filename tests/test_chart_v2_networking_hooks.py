@@ -361,6 +361,7 @@ def test_sync_waves_and_migration_job(tmp_path: Path) -> None:
 
     for key in (
         ("Namespace", "auction-prod"),
+        ("ServiceAccount", "test-app"),
         ("ConfigMap", "test-app-config"),
         ("NetworkPolicy", "test-app-default-deny"),
         ("NetworkPolicy", "test-app-allow-app"),
@@ -458,9 +459,13 @@ def test_postsync_job_seed_and_smoke(tmp_path: Path) -> None:
         {"configMapRef": {"name": "test-app-config"}},
         {"secretRef": {"name": "auction-staging-secrets"}},
     ]
+    seed_envs = _env_map(seed_c)
+    for key in ("POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB", "DATABASE_URL"):
+        assert key in seed_envs
 
     smoke_docs = _render_chart(
         {
+            "postgres": {"enabled": True, "envMapping": "split"},
             "secrets": {"existingSecretName": "auction-prod-secrets"},
             "hooks": {
                 "postSync": {
@@ -489,7 +494,23 @@ def test_postsync_job_seed_and_smoke(tmp_path: Path) -> None:
     smoke_c = smoke_job["spec"]["template"]["spec"]["containers"][0]
     assert smoke_c["image"] == "curlimages/curl:8.10.1"
     assert smoke_c["command"] == ["curl", "-fsS", "http://test-app-frontend/healthz"]
-    assert "auction-prod-secrets" not in yaml.safe_dump(smoke_job)
+    smoke_envs = _env_map(smoke_c)
+    for key in (
+        "POSTGRES_USER",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_DB",
+        "DATABASE_URL",
+        "DATABASE_HOST",
+        "DATABASE_PORT",
+        "DATABASE_NAME",
+        "DATABASE_USER",
+        "DATABASE_PASSWORD",
+        "DATABASE_SSL",
+    ):
+        assert key not in smoke_envs
+    smoke_yaml = yaml.safe_dump(smoke_job)
+    assert "auction-prod-secrets" not in smoke_yaml
+    assert "test-app-postgres" not in smoke_yaml
 
 
 def test_kubeconform_strict_all_overlays(tmp_path: Path) -> None:

@@ -116,8 +116,10 @@ spec:
               value: {{ $.Values.pr.number | default "local" | quote }}
             - name: GIT_SHA
               value: {{ $.Values.gitSha | default "unknown" | quote }}
+            {{- if or $svc $postSync.includePostgresEnv }}
             {{- with (include "app.postgresEnvVars" $) }}
             {{- . | nindent 12 }}
+            {{- end }}
             {{- end }}
             {{- with $postSync.env }}
             {{- toYaml . | nindent 12 }}
