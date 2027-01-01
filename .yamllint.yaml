@@ -5,6 +5,7 @@ yaml-files:
 
 ignore: |
   charts/**/templates/
+  platform/argocd/project-bundle/templates/
   .venv/
   venv/
 
