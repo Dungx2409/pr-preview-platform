@@ -103,6 +103,12 @@ if [[ -f "${APPSET_FILE}" ]]; then
   kubectl apply -f "${APPSET_FILE}"
 fi
 
+PROJECTS_APPSET_FILE="${REPO_ROOT}/platform/argocd/applicationset-projects.yaml"
+if [[ -f "${PROJECTS_APPSET_FILE}" ]]; then
+  echo "==> Applying Argo CD ApplicationSet 'projects' (multi-project registry)..."
+  kubectl apply -f "${PROJECTS_APPSET_FILE}"
+fi
+
 echo "==> [Argo CD Bootstrap] Installation completed successfully!"
 echo "    Access UI locally via:"
 echo "      kubectl port-forward svc/argocd-server -n ${NAMESPACE} 8080:443"

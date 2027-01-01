@@ -24,7 +24,7 @@ doctor: ## Run preflight and diagnostic health checks
 	@python3 scripts/doctor.py $(ARGS)
 
 .PHONY: lint
-lint: check-config check-configmaps lint-yaml lint-ansible lint-shell lint-python lint-secrets lint-helm lint-trivy ## Run all linters (yamllint, ansible-lint, shellcheck, ruff, gitleaks, helm, trivy)
+lint: check-config check-configmaps check-projects lint-yaml lint-ansible lint-shell lint-python lint-secrets lint-helm lint-trivy ## Run all linters (yamllint, ansible-lint, shellcheck, ruff, gitleaks, helm, trivy)
 	@echo -e "$(GREEN)✓ All linters passed!$(RESET)"
 
 .PHONY: sync-config
@@ -46,6 +46,11 @@ sync-configmaps: ## Synchronize ConfigMap-embedded scripts with src/
 check-configmaps: ## Verify ConfigMap-embedded scripts match src/
 	@echo -e "$(CYAN)→ Checking ConfigMap-embedded scripts synchronization...$(RESET)"
 	@python3 scripts/sync-configmaps.py --check
+
+.PHONY: check-projects
+check-projects: ## Validate multi-project registry descriptors and render project-bundle chart
+	@echo -e "$(CYAN)→ Validating multi-project registry (projects/)...$(RESET)"
+	@python3 scripts/validate-projects.py
 
 .PHONY: bootstrap
 bootstrap: ## End-to-end bootstrap: provision k3s via Ansible and bootstrap all platform services

@@ -15,6 +15,7 @@
 | **Argo CD** | `v3.5.6` (Chart `10.10.5`) | https://argoproj.github.io/argo-helm | GitOps engine for Tier 1 & Tier 2 previews. Pinned chart `argo/argo-cd:10.10.5` with AppVersion `v3.5.6` |
 | **Tailscale Operator** | `1.104.2` | https://pkgs.tailscale.com/helmcharts | Helm chart `tailscale/tailscale-operator` |
 | **kube-prometheus-stack** | `92.11.0` | https://prometheus-community.github.io/helm-charts | AppVersion: `v0.94.1`. Monitoring stack |
+| **Sealed Secrets** | `0.29.0` (Chart `2.17.2`) | https://bitnami-labs.github.io/sealed-secrets | Helm chart `sealed-secrets/sealed-secrets:2.17.2` with AppVersion `0.29.0` |
 
 ---
 
@@ -36,6 +37,8 @@
 | **Ruff** | `0.11.11` | https://github.com/astral-sh/ruff/releases/tag/0.11.11 | Python linter and formatter |
 | **Gitleaks** | `8.27.2` | https://github.com/gitleaks/gitleaks/releases/tag/v8.27.2 | Secret scanner |
 | **kubeconform** | `v0.6.7` | https://github.com/yannh/kubeconform/releases/tag/v0.6.7 | Kubernetes manifest validator |
+| **kubeseal** | `0.29.0` | https://github.com/bitnami-labs/sealed-secrets/releases/tag/v0.29.0 | Sealed Secrets CLI matching controller AppVersion `0.29.0` |
+| **yq** | `v4.45.1` | https://github.com/mikefarah/yq/releases/tag/v4.45.1 | YAML processor CLI for multi-project scripting and secret workflows |
 | **Terraform** | `1.17.1` | https://releases.hashicorp.com/terraform/1.17.1/ | Infrastructure as Code CLI (Phase 8 cloud variant) |
 | **Terraform AWS Provider** | `5.100.0` | https://registry.terraform.io/providers/hashicorp/aws/5.100.0 | Cloud provider pinned for Phase 8 cloud variant |
 
@@ -49,6 +52,7 @@
 | **FastAPI** | `0.161.1` | https://pypi.org/project/fastapi/ | Demo app web framework (Starlette 1.7.0, 0 CVEs) |
 | **PostgreSQL** | `postgres:16-alpine` | https://hub.docker.com/_/postgres | Ephemeral database per preview namespace |
 | **Trivy Scanner** | `v0.76.1` | https://github.com/aquasecurity/trivy/releases/tag/v0.76.1 | Image vulnerability scanner |
+| **cloudflared** | `cloudflare/cloudflared:2025.4.0@sha256:522827fe6220249d72ade9a85cf5bdcc52c18ef1d13c7a3bb7480f56a0fd36e6` | https://github.com/cloudflare/cloudflared/releases/tag/v2025.4.0 | Cloudflare Tunnel connector for public staging/prod ingress (multi-arch digest pinned) |
 
 ---
 

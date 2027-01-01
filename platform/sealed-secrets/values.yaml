@@ -1,0 +1,17 @@
+---
+# Helm values for Bitnami Sealed Secrets Controller
+# Chart: sealed-secrets/sealed-secrets:2.17.2 | AppVersion: 0.29.0
+# Repo: https://bitnami-labs.github.io/sealed-secrets
+# Pinned per docs/versions.md
+
+# Match kubeseal's default --controller-name in kube-system
+fullnameOverride: sealed-secrets-controller
+
+# Lightweight resource requests/limits for local k3s
+resources:
+  requests:
+    cpu: 25m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 256Mi

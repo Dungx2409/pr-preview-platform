@@ -82,24 +82,147 @@ Create the name of the service account to use
 {{- end }}
 
 {{/*
+Create a default fully qualified configmap name.
+*/}}
+{{- define "app.configMapName" -}}
+{{- printf "%s-config" (include "app.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end }}
+
+{{/*
+Return "true" when Argo CD sync-wave annotations should be rendered.
+*/}}
+{{- define "app.syncWavesEnabled" -}}
+{{- $syncWaves := .Values.syncWaves | default dict -}}
+{{- $hooks := .Values.hooks | default dict -}}
+{{- $migration := $hooks.migration | default dict -}}
+{{- if or $syncWaves.enabled $migration.enabled -}}true{{- end -}}
+{{- end }}
+
+{{/*
+Render an Argo CD sync-wave annotation line when sync waves are enabled.
+Expects [root, waveStr].
+*/}}
+{{- define "app.syncWaveAnnotation" -}}
+{{- $root := index . 0 -}}
+{{- $wave := index . 1 -}}
+{{- if eq (include "app.syncWavesEnabled" $root) "true" -}}
+argocd.argoproj.io/sync-wave: {{ $wave | quote }}
+{{- end -}}
+{{- end }}
+
+{{/*
+Resolve a service image reference.
+Expects [root, svc]. Precedence: svc.digest -> svc.tag -> image.digest -> image.tag.
+*/}}
+{{- define "app.serviceImageRef" -}}
+{{- $root := index . 0 -}}
+{{- $svc := index . 1 -}}
+{{- $image := $root.Values.image | default dict -}}
+{{- if $svc.digest -}}
+{{- printf "%s@%s" $svc.image $svc.digest -}}
+{{- else if $svc.tag -}}
+{{- printf "%s:%s" $svc.image $svc.tag -}}
+{{- else if $image.digest -}}
+{{- printf "%s@%s" $svc.image $image.digest -}}
+{{- else -}}
+{{- printf "%s:%s" $svc.image $image.tag -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Resolve effective replica count for a service.
+Expects [root, svc]. Uses svc.replicas when explicitly set (including 0).
+*/}}
+{{- define "app.serviceReplicas" -}}
+{{- $root := index . 0 -}}
+{{- $svc := index . 1 -}}
+{{- if hasKey $svc "replicas" -}}
+{{- $svc.replicas | int -}}
+{{- else -}}
+{{- $root.Values.replicaCount | int -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Render PostgreSQL environment variables for app workloads and migration jobs.
+Standard vars match v1; envMapping == "split" appends DATABASE_HOST/PORT/NAME/USER/PASSWORD/SSL.
+*/}}
+{{- define "app.postgresEnvVars" -}}
+{{- if .Values.postgres.enabled -}}
+{{- $pgHost := include "app.postgresFullname" . -}}
+{{- $secretName := .Values.postgres.existingSecret | default $pgHost -}}
+- name: POSTGRES_USER
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName }}
+      key: POSTGRES_USER
+- name: POSTGRES_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName }}
+      key: POSTGRES_PASSWORD
+- name: POSTGRES_DB
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName }}
+      key: POSTGRES_DB
+- name: DATABASE_URL
+  value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@{{ $pgHost }}:{{ .Values.postgres.service.port }}/$(POSTGRES_DB)"
+{{- if eq (.Values.postgres.envMapping | default "standard") "split" }}
+- name: DATABASE_HOST
+  value: {{ $pgHost | quote }}
+- name: DATABASE_PORT
+  value: {{ .Values.postgres.service.port | quote }}
+- name: DATABASE_NAME
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName }}
+      key: POSTGRES_DB
+- name: DATABASE_USER
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName }}
+      key: POSTGRES_USER
+- name: DATABASE_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName }}
+      key: POSTGRES_PASSWORD
+- name: DATABASE_SSL
+  value: "false"
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Normalized services list for multi-service or single-service (monolith) workloads.
 Produces a list of service maps, each normalized to:
   name, image, port, healthcheck, buildDir, path.
-When .Values.services is non-empty, iterates over .Values.services and applies defaults.
+Optional v2 per-service keys are carried through when explicitly set (non-null).
 When .Values.services is absent/empty, derives one service from the legacy app block
 for full backward compatibility.
 */}}
 {{- define "app.services" -}}
 {{- $services := list -}}
+{{- $optionalKeys := list "digest" "tag" "paths" "replicas" "strategy" "probes" "resources" "env" "envFrom" "useConfigMap" "useExistingSecret" "extraVolumeMounts" "extraVolumes" "securityContext" "podSecurityContext" -}}
 {{- if and .Values.services (gt (len .Values.services) 0) -}}
   {{- range .Values.services -}}
-    {{- $name := .name -}}
-    {{- $image := .image -}}
-    {{- $port := (.port | default 8000) | int -}}
-    {{- $healthcheck := .healthcheck | default "/healthz" -}}
-    {{- $buildDir := .buildDir | default $name -}}
-    {{- $path := .path | default "/" -}}
+    {{- $raw := . -}}
+    {{- $name := $raw.name -}}
+    {{- $image := $raw.image -}}
+    {{- $port := ($raw.port | default 8000) | int -}}
+    {{- $healthcheck := $raw.healthcheck | default "/healthz" -}}
+    {{- $buildDir := $raw.buildDir | default $name -}}
+    {{- $path := $raw.path | default "/" -}}
     {{- $svc := dict "name" $name "image" $image "port" $port "healthcheck" $healthcheck "buildDir" $buildDir "path" $path -}}
+    {{- range $k := $optionalKeys -}}
+      {{- if hasKey $raw $k -}}
+        {{- $v := index $raw $k -}}
+        {{- if not (kindIs "invalid" $v) -}}
+          {{- $_ := set $svc $k $v -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
     {{- $services = append $services $svc -}}
   {{- end -}}
 {{- else -}}

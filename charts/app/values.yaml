@@ -38,6 +38,7 @@ image:
   repository: ghcr.io/dungx2409/demo-app
   pullPolicy: IfNotPresent
   tag: "1.0.0"
+  digest: ""
 
 imagePullSecrets: []
 nameOverride: ""
@@ -77,11 +78,13 @@ service:
   port: 80
   targetPort: 8000
 
-# Private Ingress via Tailscale operator
+# Private Ingress via Tailscale operator (or public Ingress / disabled for cloudflared)
 ingress:
   enabled: true
   className: tailscale
   hostname: ""
+  hosts: []
+  tlsSecretName: ""
   annotations: {}
 
 # App resource requests and limits
@@ -120,6 +123,7 @@ postgres:
   user: postgres
   password: ""  # empty => auto-generated per-release (see app.postgresPassword helper)
   existingSecret: ""  # empty => chart creates secret; set name to reuse pre-provisioned secret
+  envMapping: "standard"  # "standard" or "split" (adds DATABASE_HOST/PORT/NAME/USER/PASSWORD/SSL)
   database: appdb
   podSecurityContext:
     runAsNonRoot: true
@@ -152,6 +156,8 @@ namespace:
   prefix: "preview"
   create: false
   name: ""
+  extraLabels: {}
+  extraAnnotations: {}
   podSecurity:
     enforce: baseline
     enforceVersion: latest
@@ -192,4 +198,57 @@ networkPolicy:
   enabled: true
   tailscaleNamespace: tailscale
   allowExternalEgress: false
+  ingressControllers: []
+  extraEgressCIDRs: []
+
+# Opt-in v2 ConfigMap (mounted per service via useConfigMap: true)
+configMap:
+  enabled: false
+  data: {}
+
+# Opt-in v2 pre-existing Secret (mounted per service via useExistingSecret: true)
+secrets:
+  existingSecretName: ""
+
+# Opt-in v2 PersistentVolumeClaims
+persistence:
+  claims: []
+
+# Opt-in v2 PodDisruptionBudget (rendered only for services with replicas >= 2)
+pdb:
+  enabled: false
+  minAvailable: 1
+
+# Opt-in v2 Argo CD sync-wave annotations
+syncWaves:
+  enabled: false
+
+# Opt-in v2 lifecycle hooks (migration enables sync-wave annotations automatically)
+hooks:
+  migration:
+    enabled: false
+    serviceRef: ""
+    image: ""
+    command: []
+    args: []
+    backoffLimit: 3
+    activeDeadlineSeconds: 300
+    deletePolicy: BeforeHookCreation
+    wave: "-1"
+    env: []
+    envFrom: []
+    resources: {}
+  postSync:
+    enabled: false
+    serviceRef: ""
+    image: ""
+    command: []
+    args: []
+    backoffLimit: 2
+    activeDeadlineSeconds: 300
+    deletePolicy: BeforeHookCreation
+    wave: ""
+    env: []
+    envFrom: []
+    resources: {}
 

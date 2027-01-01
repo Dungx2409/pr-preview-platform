@@ -1,5 +1,9 @@
 {{- if .Values.networkPolicy.enabled -}}
 {{- $services := include "app.services" . | fromYamlArray -}}
+{{- $hooks := .Values.hooks | default dict -}}
+{{- $migration := $hooks.migration | default dict -}}
+{{- $postSync := $hooks.postSync | default dict -}}
+{{- $hooksEnabled := or $migration.enabled $postSync.enabled -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -7,6 +11,10 @@ metadata:
   labels:
     {{- include "app.labels" . | nindent 4 }}
     app.kubernetes.io/component: isolation
+  {{- with (include "app.syncWaveAnnotation" (list . "-2")) }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
 spec:
   podSelector: {}
   policyTypes:
@@ -20,6 +28,10 @@ metadata:
   labels:
     {{- include "app.labels" . | nindent 4 }}
     app.kubernetes.io/component: isolation
+  {{- with (include "app.syncWaveAnnotation" (list . "-2")) }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
 spec:
   podSelector:
   {{- if and .Values.services (gt (len .Values.services) 0) }}
@@ -43,6 +55,24 @@ spec:
     - Ingress
     - Egress
   ingress:
+    {{- if and .Values.networkPolicy.ingressControllers (gt (len .Values.networkPolicy.ingressControllers) 0) }}
+    # Allow ingress from configured ingress controller pods
+    - from:
+      {{- range .Values.networkPolicy.ingressControllers }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace }}
+          {{- with .podSelector }}
+          podSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- end }}
+      ports:
+      {{- range $services }}
+        - protocol: TCP
+          port: {{ .port }}
+      {{- end }}
+    {{- else }}
     # Allow ingress from Tailscale operator proxy pods
     - from:
         - namespaceSelector:
@@ -53,6 +83,7 @@ spec:
         - protocol: TCP
           port: {{ .port }}
       {{- end }}
+    {{- end }}
     # Allow ingress from within the same preview namespace
     - from:
         - podSelector: {}
@@ -102,6 +133,83 @@ spec:
               - 169.254.169.254/32  # Cloud provider metadata IP (GCP / AWS)
               - 100.64.0.0/10       # Carrier Grade NAT (Tailscale CGNAT)
     {{- end }}
+    {{- with .Values.networkPolicy.extraEgressCIDRs }}
+    # Allow egress to explicitly configured external/service CIDRs
+    - to:
+      {{- range . }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+      {{- end }}
+    {{- end }}
+{{- if $hooksEnabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "app.fullname" . }}-allow-hook
+  labels:
+    {{- include "app.labels" . | nindent 4 }}
+    app.kubernetes.io/component: isolation
+  {{- with (include "app.syncWaveAnnotation" (list . "-2")) }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "app.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: hook
+  policyTypes:
+    - Egress
+  egress:
+    # Allow DNS resolution
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Allow connection to PostgreSQL database in the same namespace
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: database
+      ports:
+        - protocol: TCP
+          port: 5432
+    # Allow hook smoke checks to reach app services in the same namespace
+    {{- range $svc := $services }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "app.serviceSelectorLabels" (list $ $svc) | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $svc.port }}
+    {{- end }}
+    {{- if .Values.networkPolicy.allowExternalEgress }}
+    # Allow external internet egress excluding private networks and cloud metadata IP
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8          # Pod & Service CIDRs (10.42.0.0/16, 10.43.0.0/16)
+              - 172.16.0.0/12       # Private container networks
+              - 192.168.0.0/16      # Host-only & local LAN subnets (192.168.56.0/24)
+              - 169.254.169.254/32  # Cloud provider metadata IP (GCP / AWS)
+              - 100.64.0.0/10       # Carrier Grade NAT (Tailscale CGNAT)
+    {{- end }}
+    {{- with .Values.networkPolicy.extraEgressCIDRs }}
+    # Allow egress to explicitly configured external/service CIDRs
+    - to:
+      {{- range . }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+      {{- end }}
+    {{- end }}
+{{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -110,6 +218,10 @@ metadata:
   labels:
     {{- include "app.labels" . | nindent 4 }}
     app.kubernetes.io/component: isolation
+  {{- with (include "app.syncWaveAnnotation" (list . "-2")) }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
 spec:
   podSelector:
     matchLabels:
@@ -131,6 +243,13 @@ spec:
             matchLabels:
               app.kubernetes.io/name: {{ include "app.name" . }}
               app.kubernetes.io/component: app
+      {{- end }}
+      {{- if $hooksEnabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ include "app.name" . }}
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: hook
       {{- end }}
       ports:
         - protocol: TCP

@@ -1,0 +1,21 @@
+{{- if (.Values.configMap | default dict).enabled -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "app.configMapName" . }}
+  labels:
+    {{- include "app.labels" . | nindent 4 }}
+    app.kubernetes.io/component: config
+  {{- with (include "app.syncWaveAnnotation" (list . "-2")) }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+{{- if .Values.configMap.data }}
+data:
+  {{- range $k, $v := .Values.configMap.data }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+{{- else }}
+data: {}
+{{- end }}
+{{- end }}

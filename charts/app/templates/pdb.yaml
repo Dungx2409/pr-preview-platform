@@ -1,0 +1,27 @@
+{{- if (.Values.pdb | default dict).enabled -}}
+{{- $rendered := false -}}
+{{- range $svc := include "app.services" . | fromYamlArray -}}
+{{- $replicas := include "app.serviceReplicas" (list $ $svc) | int -}}
+{{- if ge $replicas 2 -}}
+{{- if $rendered }}
+---
+{{- end }}
+{{- $rendered = true }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "app.serviceFullname" (list $ $svc) }}
+  labels:
+    {{- include "app.serviceLabels" (list $ $svc) | nindent 4 }}
+  {{- with (include "app.syncWaveAnnotation" (list $ "0")) }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+spec:
+  minAvailable: {{ $.Values.pdb.minAvailable | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "app.serviceSelectorLabels" (list $ $svc) | nindent 6 }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,38 @@
+---
+# Reference project descriptor for the additive multi-project Argo CD registry.
+# Copy this file to projects/<name>.yaml and replace the placeholder values.
+# Files ending in .example are ignored by platform/argocd/applicationset-projects.yaml.
+name: example-app
+repo:
+  url: "https://github.com/example-org/example-app.git"
+  owner: "example-org"
+  name: "example-app"
+  defaultBranch: "main"
+  previewLabel: "preview"
+namespacePrefix: example
+tailnet: "example-tailnet.ts.net"
+chart:
+  repoURL: "ghcr.io/dungx2409/charts"
+  name: "app"
+  version: "2.0.0"
+valuesBasePath: "deploy/values"
+secretsBasePath: "deploy/secrets"
+environments:
+  preview:
+    enabled: true
+    cluster: "https://kubernetes.default.svc"
+  dev:
+    enabled: true
+    cluster: "https://kubernetes.default.svc"
+    autoSync: true
+    chartVersion: "2.0.0"
+  staging:
+    enabled: true
+    cluster: "https://kubernetes.default.svc"
+    autoSync: true
+    chartVersion: "2.0.0"
+  prod:
+    enabled: true
+    cluster: "https://kubernetes.default.svc"
+    autoSync: false
+    chartVersion: "2.0.0"

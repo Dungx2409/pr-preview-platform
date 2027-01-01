@@ -1,0 +1,53 @@
+{{- $defaultCluster := include "project-bundle.defaultCluster" . -}}
+{{- $envs := .Values.environments | default dict -}}
+{{- $preview := $envs.preview | default dict -}}
+{{- $dev := $envs.dev | default dict -}}
+{{- $staging := $envs.staging | default dict -}}
+{{- $prod := $envs.prod | default dict -}}
+{{- $prefix := .Values.namespacePrefix -}}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: {{ include "project-bundle.nonprodProject" . | quote }}
+  namespace: argocd
+  labels:
+    {{- include "project-bundle.labels" . | nindent 4 }}
+    app.kubernetes.io/component: appproject
+    platform.pr-preview/tier: nonprod
+spec:
+  description: {{ printf "Non-production Argo CD Project for %s (PR previews, dev, staging)" .Values.name | quote }}
+  sourceRepos:
+    - {{ .Values.chart.repoURL | quote }}
+    - {{ .Values.repo.url | quote }}
+  destinations:
+    - server: {{ $preview.cluster | default $defaultCluster | quote }}
+      namespace: {{ printf "%s-pr-*" $prefix | quote }}
+    - server: {{ $dev.cluster | default $defaultCluster | quote }}
+      namespace: {{ printf "%s-dev" $prefix | quote }}
+    - server: {{ $staging.cluster | default $defaultCluster | quote }}
+      namespace: {{ printf "%s-staging" $prefix | quote }}
+  clusterResourceWhitelist:
+    - group: ""
+      kind: "Namespace"
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: {{ include "project-bundle.prodProject" . | quote }}
+  namespace: argocd
+  labels:
+    {{- include "project-bundle.labels" . | nindent 4 }}
+    app.kubernetes.io/component: appproject
+    platform.pr-preview/tier: prod
+spec:
+  description: {{ printf "Production Argo CD Project for %s (isolated manual sync)" .Values.name | quote }}
+  sourceRepos:
+    - {{ .Values.chart.repoURL | quote }}
+    - {{ .Values.repo.url | quote }}
+  destinations:
+    - server: {{ $prod.cluster | default $defaultCluster | quote }}
+      namespace: {{ printf "%s-prod" $prefix | quote }}
+  clusterResourceWhitelist:
+    - group: ""
+      kind: "Namespace"

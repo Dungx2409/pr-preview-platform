@@ -1,0 +1,7 @@
+---
+apiVersion: v2
+name: project-bundle
+description: Argo CD AppProjects, preview ApplicationSet, and environment Applications per project
+type: application
+version: 1.0.0
+appVersion: "1.0.0"

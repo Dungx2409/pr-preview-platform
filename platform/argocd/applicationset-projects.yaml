@@ -1,0 +1,46 @@
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: projects
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: pr-preview-platform
+    app.kubernetes.io/component: applicationset
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: https://github.com/Dungx2409/pr-preview-platform.git
+        revision: HEAD
+        files:
+          - path: "projects/*.yaml"
+  template:
+    metadata:
+      name: 'project-bundle-{{ .name }}'
+      labels:
+        app.kubernetes.io/part-of: pr-preview-platform
+        app.kubernetes.io/instance: 'project-bundle-{{ .name }}'
+        platform.pr-preview/project: '{{ .name }}'
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: default
+      sources:
+        - repoURL: https://github.com/Dungx2409/pr-preview-platform.git
+          targetRevision: HEAD
+          path: platform/argocd/project-bundle
+          helm:
+            valueFiles:
+              - '$projects/projects/{{ .path.filename }}'
+        - repoURL: https://github.com/Dungx2409/pr-preview-platform.git
+          targetRevision: HEAD
+          ref: projects
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: argocd
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true

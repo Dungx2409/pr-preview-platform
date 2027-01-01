@@ -8,6 +8,10 @@ metadata:
   name: {{ include "app.serviceFullname" (list $ $svc) }}
   labels:
     {{- include "app.serviceLabels" (list $ $svc) | nindent 4 }}
+  {{- with (include "app.syncWaveAnnotation" (list $ "0")) }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
 spec:
   type: {{ $.Values.service.type }}
   ports:

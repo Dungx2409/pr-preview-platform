@@ -1,0 +1,196 @@
+---
+name: Reusable Manifest Check
+
+"on":
+  workflow_call:
+    inputs:
+      chart_registry:
+        description: "OCI chart registry URL (with or without oci:// prefix)"
+        required: false
+        type: string
+        default: "oci://ghcr.io/dungx2409/charts"
+      chart_name:
+        description: "Helm chart name in the OCI registry"
+        required: false
+        type: string
+        default: "app"
+      chart_version:
+        description: "Pinned Helm chart version to pull and render"
+        required: true
+        type: string
+      values_dir:
+        description: "Directory containing base.yaml and overlay YAML files"
+        required: false
+        type: string
+        default: "deploy/values"
+      overlays:
+        description: "JSON array of overlay names (without .yaml) to render with base.yaml"
+        required: false
+        type: string
+        default: '["preview","dev","staging","prod"]'
+      run_gitleaks:
+        description: "Run blocking gitleaks scan across the workspace"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  manifest-check:
+    name: Validate Secrets, YAML & Rendered Chart Overlays
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.4.0
+        with:
+          python-version: "3.10"
+
+      - name: Set up Helm
+        uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.0
+        with:
+          version: "v3.22.1"
+
+      - name: Cache CLI tools (gitleaks, kubeconform, yq)
+        id: cache-tools
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.2.2
+        with:
+          path: |
+            /usr/local/bin/gitleaks
+            /usr/local/bin/kubeconform
+            /usr/local/bin/yq
+          key: manifest-tools-${{ runner.os }}-gitleaks-8.27.2-kubeconform-0.6.7-yq-v4.45.1
+
+      - name: Install gitleaks, kubeconform, and yq
+        if: steps.cache-tools.outputs.cache-hit != 'true'
+        env:
+          GITLEAKS_VERSION: "8.27.2"
+          KUBECONFORM_VERSION: "0.6.7"
+          YQ_VERSION: "v4.45.1"
+        run: |
+          set -euo pipefail
+          GL_BASE="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          curl -sSL "${GL_BASE}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin gitleaks
+          sudo chmod +x /usr/local/bin/gitleaks
+
+          KC_BASE="https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}"
+          curl -sSL "${KC_BASE}/kubeconform-linux-amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin kubeconform
+          sudo chmod +x /usr/local/bin/kubeconform
+
+          YQ_URL="https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          sudo curl -sSL "${YQ_URL}" -o /usr/local/bin/yq
+          sudo chmod +x /usr/local/bin/yq
+
+      - name: Install yamllint
+        run: |
+          set -euo pipefail
+          python3 -m pip install --upgrade pip
+          pip install yamllint==1.38.0
+
+      - name: Run gitleaks secret scan
+        if: inputs.run_gitleaks
+        run: gitleaks detect --no-git --source . --verbose
+
+      - name: Lint values YAML with yamllint
+        env:
+          VALUES_DIR: ${{ inputs.values_dir }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$VALUES_DIR" ]; then
+            echo "ERROR: values_dir '${VALUES_DIR}' does not exist." >&2
+            exit 1
+          fi
+          if [ -f ".yamllint.yaml" ]; then
+            yamllint -c .yamllint.yaml "$VALUES_DIR"
+          else
+            YAMLLINT_CFG="{extends: default, rules: {document-start: {level: warning}, "
+            YAMLLINT_CFG+="line-length: {max: 120, level: warning}, truthy: {level: warning}, "
+            YAMLLINT_CFG+="comments-indentation: false, new-line-at-end-of-file: {level: error}}}"
+            yamllint -d "$YAMLLINT_CFG" "$VALUES_DIR"
+          fi
+
+      - name: Pull OCI Helm chart and validate overlays with kubeconform
+        env:
+          CHART_REGISTRY: ${{ inputs.chart_registry }}
+          CHART_NAME: ${{ inputs.chart_name }}
+          CHART_VERSION: ${{ inputs.chart_version }}
+          VALUES_DIR: ${{ inputs.values_dir }}
+          OVERLAYS: ${{ inputs.overlays }}
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE_FILE="${VALUES_DIR}/base.yaml"
+          if [ ! -f "$BASE_FILE" ]; then
+            echo "ERROR: Required base values file not found: ${BASE_FILE}" >&2
+            exit 1
+          fi
+
+          REGISTRY_NORM=$(printf '%s' "$CHART_REGISTRY" | tr '[:upper:]' '[:lower:]' | sed 's:/*$::')
+          if [[ "$REGISTRY_NORM" != oci://* ]]; then
+            REGISTRY_NORM="oci://${REGISTRY_NORM}"
+          fi
+
+          REGISTRY_HOST=$(printf '%s' "$REGISTRY_NORM" | sed 's|^oci://||' | cut -d/ -f1)
+          if [ "$REGISTRY_HOST" = "ghcr.io" ] && [ -n "$GHCR_TOKEN" ]; then
+            if printf '%s' "$GHCR_TOKEN" \
+              | helm registry login ghcr.io --username "$GHCR_ACTOR" --password-stdin; then
+              echo "Authenticated to ghcr.io for OCI chart pull."
+            else
+              echo "WARNING: ghcr.io login failed; falling back to anonymous pull." >&2
+            fi
+          fi
+
+          CHART_DIR="${RUNNER_TEMP}/pulled-chart"
+          rm -rf "$CHART_DIR"
+          mkdir -p "$CHART_DIR"
+          if ! helm pull "${REGISTRY_NORM}/${CHART_NAME}" \
+            --version "$CHART_VERSION" \
+            --untar \
+            --untardir "$CHART_DIR"; then
+            if [ "$REGISTRY_HOST" = "ghcr.io" ]; then
+              echo "WARNING: Authenticated ghcr.io pull failed; retrying anonymously." >&2
+              helm registry logout ghcr.io >/dev/null 2>&1 || true
+              rm -rf "$CHART_DIR"
+              mkdir -p "$CHART_DIR"
+              helm pull "${REGISTRY_NORM}/${CHART_NAME}" \
+                --version "$CHART_VERSION" \
+                --untar \
+                --untardir "$CHART_DIR"
+            else
+              exit 1
+            fi
+          fi
+
+          OVERLAY_COUNT=$(printf '%s' "$OVERLAYS" | jq -r 'if type == "array" then length else -1 end')
+          if [ "$OVERLAY_COUNT" -le 0 ]; then
+            echo "ERROR: overlays must be a non-empty JSON array, got: ${OVERLAYS}" >&2
+            exit 1
+          fi
+
+          printf '%s' "$OVERLAYS" | jq -r '.[]' | while IFS= read -r overlay; do
+            OVERLAY_FILE="${VALUES_DIR}/${overlay}.yaml"
+            if [ ! -f "$OVERLAY_FILE" ]; then
+              echo "ERROR: Overlay file not found: ${OVERLAY_FILE}" >&2
+              exit 1
+            fi
+            echo "==> Validating ${overlay} (${BASE_FILE} + ${OVERLAY_FILE})..."
+            helm template "check-${overlay}" "${CHART_DIR}/${CHART_NAME}" \
+              -f "$BASE_FILE" \
+              -f "$OVERLAY_FILE" \
+              | kubeconform -summary -strict
+          done

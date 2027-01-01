@@ -41,6 +41,73 @@ PR_NS_PATTERN = (
     if _PREFIX not in ("pr", "preview")
     else re.compile(r"^(?:preview|pr)-(\d+)$")
 )
+EXCLUDED_NAMESPACES = frozenset(
+    {"shared", "default", "argocd", "tailscale", "monitoring", "cloudflared"}
+)
+EXCLUDED_NS_SUFFIXES = ("-dev", "-staging", "-prod")
+PREVIEW_LABEL_NS_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*-(\d+)$")
+
+
+def _is_excluded_namespace(name: str) -> bool:
+    """Return True for platform or long-lived namespaces excluded from preview metrics."""
+    return (
+        not name
+        or name in EXCLUDED_NAMESPACES
+        or name.startswith("kube-")
+        or name.endswith(EXCLUDED_NS_SUFFIXES)
+    )
+
+
+def _extract_preview_pr(metadata: dict[str, Any]) -> str | None:
+    """Return the PR number string for a preview namespace, or None to ignore."""
+    ns_name = metadata.get("name", "")
+    if _is_excluded_namespace(ns_name):
+        return None
+    labels = metadata.get("labels") or {}
+    annotations = metadata.get("annotations") or {}
+    preview_label = (annotations.get("platform.pr-preview/label") or "").strip() or "preview"
+    if labels.get("preview") == "true" or labels.get(preview_label) == "true":
+        match = PREVIEW_LABEL_NS_PATTERN.match(ns_name)
+        if match:
+            return match.group(1)
+    match = PR_NS_PATTERN.match(ns_name)
+    return match.group(1) if match else None
+
+
+def _resolve_project(metadata: dict[str, Any]) -> str:
+    """Resolve the owning project name for a preview namespace."""
+    labels = metadata.get("labels") or {}
+    annotations = metadata.get("annotations") or {}
+    project = (labels.get("platform.pr-preview/project") or "").strip() or (
+        annotations.get("platform.pr-preview/project") or ""
+    ).strip()
+    if project:
+        return project
+    part_of = (labels.get("app.kubernetes.io/part-of") or "").strip()
+    if part_of and part_of != "pr-preview-platform":
+        return part_of
+    return "demo-app"
+
+
+def _escape_prom_label(value: str) -> str:
+    """Escape a value for Prometheus text exposition format labels."""
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def _metric_sort_key(item: tuple[str, float]) -> tuple[str, int, str]:
+    key = item[0]
+    if ":" in key:
+        project_prefix, pr_part = key.rsplit(":", 1)
+        return (project_prefix, int(pr_part) if pr_part.isdigit() else 0, key)
+    return ("", int(key) if key.isdigit() else 0, key)
+
+
+def _format_metric_labels(key: str, project_by_key: dict[str, str]) -> str:
+    pr_val = _escape_prom_label(key.rsplit(":", 1)[-1] if ":" in key else key)
+    project = project_by_key.get(key)
+    if project:
+        return f'project="{_escape_prom_label(project)}",pr="{pr_val}"'
+    return f'pr="{pr_val}"'
 
 
 def parse_rfc3339(ts_str: str) -> datetime:
@@ -63,6 +130,8 @@ class PreviewMetrics:
     reaped_total: int = 0
     scrape_duration_seconds: float = 0.0
     scrape_success: bool = True
+    project_active_total: dict[str, int] = field(default_factory=dict)
+    project_by_key: dict[str, str] = field(default_factory=dict)
 
 
 class K8sClient:
@@ -138,16 +207,25 @@ class PreviewCollector:
             active_total = 0
             age_seconds: dict[str, float] = {}
             ready_seconds: dict[str, float] = {}
+            project_active_total: dict[str, int] = {}
+            project_by_key: dict[str, str] = {}
 
             for item in items:
-                metadata = item.get("metadata", {})
+                metadata = item.get("metadata") or {}
                 ns_name = metadata.get("name", "")
-                match = PR_NS_PATTERN.match(ns_name)
-                if not match:
+                pr_num = _extract_preview_pr(metadata)
+                if pr_num is None:
                     continue
 
-                pr_num = match.group(1)
+                project = _resolve_project(metadata)
+                metric_key = (
+                    pr_num
+                    if (project == "demo-app" and PR_NS_PATTERN.match(ns_name))
+                    else f"{project}:{pr_num}"
+                )
                 active_total += 1
+                project_active_total[project] = project_active_total.get(project, 0) + 1
+                project_by_key[metric_key] = project
 
                 # 1. Namespace age
                 creation_ts = metadata.get("creationTimestamp")
@@ -155,7 +233,7 @@ class PreviewCollector:
                     try:
                         creation_dt = parse_rfc3339(creation_ts)
                         age = max(0.0, (current_dt - creation_dt).total_seconds())
-                        age_seconds[pr_num] = age
+                        age_seconds[metric_key] = age
                     except Exception as err:
                         logger.warning("Failed to parse creationTimestamp for %s: %s", ns_name, err)
                         creation_dt = None
@@ -170,7 +248,7 @@ class PreviewCollector:
                         dep_items = dep_resp.get("items", [])
                         ready_time = self._extract_ready_duration(dep_items, creation_dt)
                         if ready_time is not None:
-                            ready_seconds[pr_num] = ready_time
+                            ready_seconds[metric_key] = ready_time
                     except Exception as err:
                         logger.warning("Failed to fetch deployments for %s: %s", ns_name, err)
 
@@ -185,6 +263,8 @@ class PreviewCollector:
                 reaped_total=self.reaped_total,
                 scrape_duration_seconds=scrape_duration,
                 scrape_success=True,
+                project_active_total=project_active_total,
+                project_by_key=project_by_key,
             )
             self._last_metrics = metrics
             return metrics
@@ -200,6 +280,8 @@ class PreviewCollector:
                 reaped_total=self.reaped_total,
                 scrape_duration_seconds=scrape_duration,
                 scrape_success=False,
+                project_active_total=self._last_metrics.project_active_total,
+                project_by_key=self._last_metrics.project_by_key,
             )
 
     def _sync_reaped_from_configmap(self) -> None:
@@ -244,13 +326,32 @@ def format_prometheus(metrics: PreviewMetrics) -> str:
         "# HELP preview_active_total Total number of active PR preview environments",
         "# TYPE preview_active_total gauge",
         f"preview_active_total {metrics.active_total}",
-        "",
-        "# HELP preview_age_seconds Age of active preview environment in seconds",
-        "# TYPE preview_age_seconds gauge",
     ]
 
-    for pr, age in sorted(metrics.age_seconds.items(), key=lambda x: int(x[0])):
-        lines.append(f'preview_age_seconds{{pr="{pr}"}} {age:.1f}')
+    if metrics.project_active_total:
+        lines.extend(
+            [
+                "",
+                "# HELP preview_project_active_total Active PR preview environments per project",
+                "# TYPE preview_project_active_total gauge",
+            ]
+        )
+        for project, count in sorted(metrics.project_active_total.items()):
+            lines.append(
+                f'preview_project_active_total{{project="{_escape_prom_label(project)}"}} {count}'
+            )
+
+    lines.extend(
+        [
+            "",
+            "# HELP preview_age_seconds Age of active preview environment in seconds",
+            "# TYPE preview_age_seconds gauge",
+        ]
+    )
+
+    for key, age in sorted(metrics.age_seconds.items(), key=_metric_sort_key):
+        labels = _format_metric_labels(key, metrics.project_by_key)
+        lines.append(f"preview_age_seconds{{{labels}}} {age:.1f}")
 
     lines.extend(
         [
@@ -260,8 +361,9 @@ def format_prometheus(metrics: PreviewMetrics) -> str:
         ]
     )
 
-    for pr, ready in sorted(metrics.ready_seconds.items(), key=lambda x: int(x[0])):
-        lines.append(f'preview_ready_seconds{{pr="{pr}"}} {ready:.1f}')
+    for key, ready in sorted(metrics.ready_seconds.items(), key=_metric_sort_key):
+        labels = _format_metric_labels(key, metrics.project_by_key)
+        lines.append(f"preview_ready_seconds{{{labels}}} {ready:.1f}")
 
     lines.extend(
         [

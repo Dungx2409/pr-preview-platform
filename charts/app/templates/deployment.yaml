@@ -8,8 +8,16 @@ metadata:
   name: {{ include "app.serviceFullname" (list $ $svc) }}
   labels:
     {{- include "app.serviceLabels" (list $ $svc) | nindent 4 }}
+  {{- with (include "app.syncWaveAnnotation" (list $ "0")) }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
 spec:
-  replicas: {{ $.Values.replicaCount }}
+  replicas: {{ include "app.serviceReplicas" (list $ $svc) }}
+  {{- with $svc.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "app.serviceSelectorLabels" (list $ $svc) | nindent 6 }}
@@ -24,14 +32,22 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- $podSecCtx := $.Values.podSecurityContext -}}
+      {{- with $svc.podSecurityContext -}}
+        {{- $podSecCtx = mergeOverwrite (deepCopy $.Values.podSecurityContext) . -}}
+      {{- end }}
       securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+        {{- toYaml $podSecCtx | nindent 8 }}
       containers:
         - name: {{ if and $.Values.services (gt (len $.Values.services) 0) }}{{ $svc.name }}{{ else }}app{{ end }}
-          image: "{{ $svc.image }}:{{ $.Values.image.tag }}"
+          image: "{{ include "app.serviceImageRef" (list $ $svc) }}"
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- $secCtx := $.Values.securityContext -}}
+          {{- with $svc.securityContext -}}
+            {{- $secCtx = mergeOverwrite (deepCopy $.Values.securityContext) . -}}
+          {{- end }}
           securityContext:
-            {{- toYaml $.Values.securityContext | nindent 12 }}
+            {{- toYaml $secCtx | nindent 12 }}
           ports:
             - name: http
               containerPort: {{ $svc.port }}
@@ -43,47 +59,65 @@ spec:
               value: {{ $.Values.pr.number | default "local" | quote }}
             - name: GIT_SHA
               value: {{ $.Values.gitSha | default "unknown" | quote }}
-            {{- if $.Values.postgres.enabled }}
-            - name: POSTGRES_USER
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $.Values.postgres.existingSecret | default (include "app.postgresFullname" $) }}
-                  key: POSTGRES_USER
-            - name: POSTGRES_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $.Values.postgres.existingSecret | default (include "app.postgresFullname" $) }}
-                  key: POSTGRES_PASSWORD
-            - name: POSTGRES_DB
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $.Values.postgres.existingSecret | default (include "app.postgresFullname" $) }}
-                  key: POSTGRES_DB
-            - name: DATABASE_URL
-              value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@{{ include "app.postgresFullname" $ }}:{{ $.Values.postgres.service.port }}/$(POSTGRES_DB)"
+            {{- with (include "app.postgresEnvVars" $) }}
+            {{- . | nindent 12 }}
             {{- end }}
+            {{- with $svc.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- $envFrom := list -}}
+          {{- if and (get ($.Values.configMap | default dict) "enabled") $svc.useConfigMap -}}
+            {{- $envFrom = append $envFrom (dict "configMapRef" (dict "name" (include "app.configMapName" $))) -}}
+          {{- end -}}
+          {{- $existingSecret := (get ($.Values.secrets | default dict) "existingSecretName") | default "" -}}
+          {{- if and $existingSecret $svc.useExistingSecret -}}
+            {{- $envFrom = append $envFrom (dict "secretRef" (dict "name" $existingSecret)) -}}
+          {{- end -}}
+          {{- with $svc.envFrom -}}
+            {{- $envFrom = concat $envFrom . -}}
+          {{- end -}}
+          {{- if gt (len $envFrom) 0 }}
+          envFrom:
+            {{- toYaml $envFrom | nindent 12 }}
+          {{- end }}
+          {{- $svcProbes := $svc.probes | default dict -}}
+          {{- $svcLive := $svcProbes.liveness | default dict -}}
+          {{- $liveProbe := mergeOverwrite (deepCopy $.Values.probes.liveness) $svcLive -}}
+          {{- $livePath := $svcLive.path | default $svc.healthcheck -}}
+          {{- $svcReady := $svcProbes.readiness | default dict -}}
+          {{- $readyProbe := mergeOverwrite (deepCopy $.Values.probes.readiness) $svcReady }}
           livenessProbe:
             httpGet:
-              path: {{ $svc.healthcheck }}
+              path: {{ $livePath }}
               port: http
-            initialDelaySeconds: {{ $.Values.probes.liveness.initialDelaySeconds }}
-            periodSeconds: {{ $.Values.probes.liveness.periodSeconds }}
-            timeoutSeconds: {{ $.Values.probes.liveness.timeoutSeconds }}
-            failureThreshold: {{ $.Values.probes.liveness.failureThreshold }}
+            initialDelaySeconds: {{ $liveProbe.initialDelaySeconds }}
+            periodSeconds: {{ $liveProbe.periodSeconds }}
+            timeoutSeconds: {{ $liveProbe.timeoutSeconds }}
+            failureThreshold: {{ $liveProbe.failureThreshold }}
           readinessProbe:
             httpGet:
-              path: {{ $.Values.probes.readiness.path }}
+              path: {{ $readyProbe.path }}
               port: http
-            initialDelaySeconds: {{ $.Values.probes.readiness.initialDelaySeconds }}
-            periodSeconds: {{ $.Values.probes.readiness.periodSeconds }}
-            timeoutSeconds: {{ $.Values.probes.readiness.timeoutSeconds }}
-            failureThreshold: {{ $.Values.probes.readiness.failureThreshold }}
+            initialDelaySeconds: {{ $readyProbe.initialDelaySeconds }}
+            periodSeconds: {{ $readyProbe.periodSeconds }}
+            timeoutSeconds: {{ $readyProbe.timeoutSeconds }}
+            failureThreshold: {{ $readyProbe.failureThreshold }}
+          {{- $resources := $.Values.resources -}}
+          {{- with $svc.resources -}}
+            {{- $resources = mergeOverwrite (deepCopy $.Values.resources) . -}}
+          {{- end }}
           resources:
-            {{- toYaml $.Values.resources | nindent 12 }}
+            {{- toYaml $resources | nindent 12 }}
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- with $svc.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- with $svc.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
 {{- end }}

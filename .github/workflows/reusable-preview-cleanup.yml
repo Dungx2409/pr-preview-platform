@@ -1,0 +1,197 @@
+---
+name: Reusable PR Preview Cleanup
+
+"on":
+  workflow_call:
+    inputs:
+      values_file:
+        description: "Path to base values YAML declaring services"
+        required: false
+        type: string
+        default: "deploy/values/base.yaml"
+      ns_prefix:
+        description: "Project namespace prefix (must match projects/<app>.yaml)"
+        required: true
+        type: string
+      preview_label:
+        description: "PR label marking preview-enabled pull requests"
+        required: false
+        type: string
+        default: "preview"
+
+permissions:
+  contents: read
+
+jobs:
+  teardown-preview:
+    name: Clean Up PR Preview Artifacts & State
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (
+        (github.event.action == 'unlabeled' && github.event.label.name == inputs.preview_label) ||
+        (github.event.action == 'closed' && contains(github.event.pull_request.labels.*.name, inputs.preview_label))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: write
+      deployments: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Cache yq
+        id: cache-yq
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.2.2
+        with:
+          path: /usr/local/bin/yq
+          key: yq-${{ runner.os }}-v4.45.1
+
+      - name: Install yq
+        if: steps.cache-yq.outputs.cache-hit != 'true'
+        env:
+          YQ_VERSION: "v4.45.1"
+        run: |
+          set -euo pipefail
+          YQ_URL="https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          sudo curl -sSL "${YQ_URL}" -o /usr/local/bin/yq
+          sudo chmod +x /usr/local/bin/yq
+
+      - id: config
+        name: Load services from base values file
+        env:
+          VALUES_FILE: ${{ inputs.values_file }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "$VALUES_FILE" ]; then
+            echo "ERROR: values_file '${VALUES_FILE}' not found." >&2
+            exit 1
+          fi
+          OWNER_LOWER=$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
+          SERVICES_JSON=$(yq -o=json "$VALUES_FILE" | jq -c --arg owner "$OWNER_LOWER" '
+            if ((.services // []) | length) > 0 then
+              .services
+            else
+              [{
+                image: (.app.image // ("ghcr.io/" + $owner + "/" + (.app.name // "app")))
+              }]
+            end | map({
+              image: ((.image // ("ghcr.io/" + $owner + "/" + (.name // "app"))) | ascii_downcase)
+            })
+          ')
+          echo "services=${SERVICES_JSON}" >> "$GITHUB_OUTPUT"
+
+      - name: Deactivate GitHub Deployments
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          NS_PREFIX: ${{ inputs.ns_prefix }}
+        run: |
+          set -euo pipefail
+          ENV_NAME="${NS_PREFIX}-pr-${PR_NUMBER}"
+          DEPLOYMENT_IDS=$(gh api "repos/${REPO}/deployments?environment=${ENV_NAME}" \
+            --jq '.[].id' 2>/dev/null || true)
+
+          if [ -n "${DEPLOYMENT_IDS// }" ]; then
+            for dep_id in $DEPLOYMENT_IDS; do
+              [ -z "$dep_id" ] && continue
+              echo "Deactivating deployment ${dep_id}..."
+              gh api -X POST "repos/${REPO}/deployments/${dep_id}/statuses" \
+                -f state="inactive" \
+                -f description="Preview environment ${ENV_NAME} torn down" || true
+            done
+          else
+            echo "No active deployments found for ${ENV_NAME}."
+          fi
+
+      - name: Delete GHCR image tags for PR using image basename
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          NS_PREFIX: ${{ inputs.ns_prefix }}
+          SERVICES_JSON: ${{ steps.config.outputs.services }}
+        run: |
+          set -euo pipefail
+          OWNER_LOWER=$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
+          TAG_PREFIX="${NS_PREFIX}-${PR_NUMBER}-"
+
+          printf '%s' "$SERVICES_JSON" | jq -r '.[].image' | sort -u | while IFS= read -r image_ref; do
+            [ -z "$image_ref" ] && continue
+            IMAGE_NO_DIGEST="${image_ref%%@*}"
+            PACKAGE_NAME=$(basename "$IMAGE_NO_DIGEST" | tr '[:upper:]' '[:lower:]')
+            echo "Checking GHCR package '${PACKAGE_NAME}' for tags matching ${TAG_PREFIX}*..."
+
+            API_SCOPE="users/${OWNER_LOWER}"
+            VERSION_IDS=$(gh api "${API_SCOPE}/packages/container/${PACKAGE_NAME}/versions" \
+              --paginate 2>/dev/null \
+              | jq -r --arg prefix "$TAG_PREFIX" \
+                '.[]? | select(.metadata.container.tags[]? | startswith($prefix)) | .id' \
+              | sort -u || true)
+
+            if [ -z "$VERSION_IDS" ]; then
+              API_SCOPE="orgs/${OWNER_LOWER}"
+              VERSION_IDS=$(gh api "${API_SCOPE}/packages/container/${PACKAGE_NAME}/versions" \
+                --paginate 2>/dev/null \
+                | jq -r --arg prefix "$TAG_PREFIX" \
+                  '.[]? | select(.metadata.container.tags[]? | startswith($prefix)) | .id' \
+                | sort -u || true)
+            fi
+
+            if [ -n "$VERSION_IDS" ]; then
+              for vid in $VERSION_IDS; do
+                echo "Deleting ${PACKAGE_NAME} version ID ${vid}..."
+                if ! gh api --method DELETE \
+                  "${API_SCOPE}/packages/container/${PACKAGE_NAME}/versions/${vid}"; then
+                  gh api --method DELETE \
+                    "user/packages/container/${PACKAGE_NAME}/versions/${vid}" || true
+                fi
+              done
+            else
+              echo "No matching GHCR versions found for '${PACKAGE_NAME}' (PR #${PR_NUMBER})."
+            fi
+          done
+
+      - name: Update PR comment with teardown status
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          NS_PREFIX: ${{ inputs.ns_prefix }}
+        run: |
+          set -euo pipefail
+          MARKER="<!-- pr-preview-platform-comment -->"
+          TIMESTAMP=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
+          ENV_NAME="${NS_PREFIX}-pr-${PR_NUMBER}"
+
+          BODY=$(cat <<EOF
+          ${MARKER}
+          ### Preview Environment Deactivated
+
+          Preview environment for **PR #${PR_NUMBER}** has been dismantled:
+          - **Environment:** \`${ENV_NAME}\`
+          - **Status:** Inactive & cleaned up
+          - **Cluster resources:** Namespace \`${ENV_NAME}\`, pods, and Tailscale proxy removed
+          - **Images:** Container tags \`${NS_PREFIX}-${PR_NUMBER}-*\` deleted from GHCR
+          - **Deactivated at:** \`${TIMESTAMP}\`
+
+          > Note: Argo CD cascades namespace pruning via \`resources-finalizer\`.
+          EOF
+          )
+
+          COMMENT_ID=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+            | jq -r --arg marker "$MARKER" \
+              '.[] | select(.body | contains($marker)) | .id' | head -n 1)
+
+          if [ -n "$COMMENT_ID" ]; then
+            gh api -X PATCH "repos/${REPO}/issues/comments/${COMMENT_ID}" -f body="$BODY"
+          else
+            gh api -X POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -f body="$BODY"
+          fi
